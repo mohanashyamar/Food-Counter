@@ -1,0 +1,44 @@
+"""Unit tests for production environment guards."""
+from __future__ import annotations
+
+import pytest
+
+import production_config as pc
+
+
+def test_collect_errors_empty_outside_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
+    assert pc.collect_production_config_errors() == []
+
+
+def test_collect_errors_when_production_insecure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("TRUST_PROXY", "false")
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    monkeypatch.setenv("APP_BASE_URL", "http://example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "true")
+    monkeypatch.setenv("JWT_SECRET", "short")
+    monkeypatch.setenv("QR_SECRET", "short")
+    errors = pc.collect_production_config_errors()
+    assert any("COOKIE_SECURE" in e for e in errors)
+    assert any("TRUST_PROXY" in e for e in errors)
+    assert any("CORS_ORIGINS" in e for e in errors)
+    assert any("APP_BASE_URL" in e for e in errors)
+    assert any("SEED_DEMO_DATA" in e for e in errors)
+
+
+def test_assert_ok_when_production_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    monkeypatch.setenv("CORS_ORIGINS", "https://meals.example.com")
+    monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "false")
+    monkeypatch.setenv("ALLOW_INSECURE_SECRETS", "false")
+    monkeypatch.setenv("JWT_SECRET", "x" * 32)
+    monkeypatch.setenv("QR_SECRET", "y" * 32)
+    monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
+    assert pc.collect_production_config_errors() == []
+    pc.assert_production_config()

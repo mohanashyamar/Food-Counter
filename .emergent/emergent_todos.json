@@ -1,0 +1,38 @@
+[
+  {
+    "content": "Phase 1: POC - Create test_core.py covering SendGrid, QR JWT sign/verify, cutoff, walk-in rules, CSV parse, PDF/Excel gen",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 1: Run POC and fix until all pass (13/13 passing)",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: Call design_agent for UI/UX guidelines",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: Build backend (auth, employees, meals, registration, QR, checkin, reports, seed)",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: Build frontend (auth, employee, admin, counter role UIs)",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: Backend + basic API smoke-tests passed",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: End-to-end testing via testing_agent_v3 (100% pass, 36/36 backend + all UI flows)",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 2: All user stories covered in Development and testing",
+    "status": "completed"
+  },
+  {
+    "content": "Finish + summary",
+    "status": "in_progress"
+  }
+]

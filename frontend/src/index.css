@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap");
+
+body {
+    margin: 0;
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+.font-display { font-family: 'Space Grotesk', 'Inter', sans-serif; }
+.font-mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+
+@layer base {
+    :root {
+        --background: 0 0% 92%;
+        --foreground: 0 0% 0%;
+        --card: 0 0% 98%;
+        --card-foreground: 0 0% 0%;
+        --popover: 0 0% 98%;
+        --popover-foreground: 0 0% 0%;
+        --primary: 207 100% 19%;
+        --primary-foreground: 0 0% 92%;
+        --secondary: 0 0% 92%;
+        --secondary-foreground: 0 0% 29%;
+        --muted: 0 0% 90%;
+        --muted-foreground: 0 0% 29%;
+        --accent: 198 63% 92%;
+        --accent-foreground: 207 100% 19%;
+        --destructive: 343 100% 37%;
+        --destructive-foreground: 0 0% 92%;
+        --border: 0 0% 78%;
+        --input: 0 0% 78%;
+        --ring: 198 63% 49%;
+        --success: 78 100% 37%;
+        --success-foreground: 0 0% 0%;
+        --warning: 91 100% 19%;
+        --warning-foreground: 0 0% 92%;
+        --info: 198 63% 49%;
+        --info-foreground: 0 0% 0%;
+        --overlay: 0 0% 0%;
+        --qr-surface: 0 0% 100%;
+        --radius: 0.75rem;
+        --shadow-card: 0 1px 0 rgba(0,0,0,0.05), 0 10px 30px rgba(0,55,99,0.08);
+    }
+    .dark {
+        --background: 0 0% 0%;
+        --foreground: 0 0% 92%;
+        --card: 0 0% 7%;
+        --card-foreground: 0 0% 92%;
+        --popover: 0 0% 7%;
+        --popover-foreground: 0 0% 92%;
+        --primary: 198 63% 49%;
+        --primary-foreground: 0 0% 0%;
+        --secondary: 0 0% 14%;
+        --secondary-foreground: 0 0% 92%;
+        --muted: 0 0% 14%;
+        --muted-foreground: 0 0% 74%;
+        --accent: 207 100% 19%;
+        --accent-foreground: 0 0% 92%;
+        --destructive: 343 100% 44%;
+        --destructive-foreground: 0 0% 92%;
+        --border: 0 0% 29%;
+        --input: 0 0% 29%;
+        --ring: 78 100% 37%;
+        --success: 78 100% 37%;
+        --success-foreground: 0 0% 0%;
+        --warning: 91 100% 28%;
+        --warning-foreground: 0 0% 92%;
+        --info: 198 63% 49%;
+        --info-foreground: 0 0% 0%;
+        --overlay: 0 0% 0%;
+        --qr-surface: 0 0% 100%;
+    }
+}
+
+@layer base {
+    * { @apply border-border; }
+    body { @apply bg-background text-foreground; }
+    h1, h2, h3 { @apply font-display; }
+}
+
+.meal-accent-breakfast { background: linear-gradient(180deg, #82BC00, #2F6000); }
+.meal-accent-lunch { background: linear-gradient(180deg, #2F9CCC, #003763); }
+.meal-accent-snacks { background: linear-gradient(180deg, #82BC00, #2F9CCC); }
+
+.header-wash {
+  background:
+    radial-gradient(1200px 500px at 15% -10%, rgba(0,55,99,0.16), transparent 55%),
+    radial-gradient(900px 400px at 90% -5%, rgba(130,188,0,0.14), transparent 60%);
+}
+
+.scan-frame {
+  border: 3px solid hsl(var(--primary));
+  border-radius: 1rem;
+  box-shadow: 0 0 0 9999px rgba(0,0,0,0.55);
+}
+
+[data-debug-wrapper="true"] { display: contents !important; }

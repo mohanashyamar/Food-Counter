@@ -1,0 +1,7 @@
+/* Global app-level styles; do NOT center App container */
+.App { min-height: 100dvh; }
+
+/* Utility for tables */
+.table-wrap {
+  @apply rounded-xl border bg-card overflow-hidden;
+}

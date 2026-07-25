@@ -1,0 +1,113 @@
+"""SendGrid transactional email service.
+
+Sending is synchronous/blocking (SendGrid HTTP client), so callers should invoke
+these helpers from a background task / threadpool. Each helper returns a record
+dict describing the attempt; persistence of that record is the caller's concern
+(see the email log collection in server.py).
+"""
+import html
+import logging
+import os
+
+from sendgrid import SendGridAPIClient
+from sendgrid.helpers.mail import Mail, MailSettings, SandBoxMode
+
+log = logging.getLogger("email_service")
+
+SENDGRID_API_KEY = os.environ.get("SENDGRID_API_KEY", "")
+FROM_EMAIL = os.environ.get("FROM_EMAIL", "noreply@example.com")
+FROM_NAME = os.environ.get("FROM_NAME", "Meal Registration")
+APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://localhost:3000")
+# When true, mails go through SendGrid API but are not delivered (safe for dev/preview).
+# In production, verify sender + turn this off.
+SANDBOX = os.environ.get("SENDGRID_SANDBOX", "true").lower() == "true"
+
+
+def _escape(value: str) -> str:
+    return html.escape(value or "", quote=True)
+
+
+def _record(to: str, subject: str, html_body: str, sent_ok: bool) -> dict:
+    return {
+        "to": to,
+        "subject": subject,
+        "html": html_body,
+        "sent_ok": sent_ok,
+        "sandbox": SANDBOX,
+    }
+
+
+def send_email(to: str, subject: str, html_body: str) -> dict:
+    if not SENDGRID_API_KEY:
+        log.warning("SENDGRID_API_KEY missing; email to %s not sent", to)
+        return _record(to, subject, html_body, False)
+    try:
+        m = Mail(
+            from_email=(FROM_EMAIL, FROM_NAME),
+            to_emails=to,
+            subject=subject,
+            html_content=html_body,
+        )
+        if SANDBOX:
+            m.mail_settings = MailSettings(sandbox_mode=SandBoxMode(True))
+        sg = SendGridAPIClient(SENDGRID_API_KEY)
+        resp = sg.send(m)
+        ok = resp.status_code in (200, 201, 202)
+        return _record(to, subject, html_body, ok)
+    except Exception as err:
+        log.exception("sendgrid send failed for %s: %s", to, err)
+        return _record(to, subject, html_body, False)
+
+
+def send_temp_password_email(to: str, name: str, temp_password: str) -> dict:
+    safe_name = _escape(name)
+    safe_to = _escape(to)
+    safe_password = _escape(temp_password)
+    safe_login = _escape(f"{APP_BASE_URL}/login")
+    subject = "Welcome to Meal Register \u2014 your temporary password"
+    html_body = f"""
+    <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#1c1917;">Welcome, {safe_name}!</h2>
+      <p style="color:#57534e;line-height:1.5;">Your Meal Register account is ready.</p>
+      <p style="color:#57534e;line-height:1.5;">Use the temporary password below to sign in. You'll be asked to set your own password on first login.</p>
+      <div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:12px;padding:16px;margin:16px 0;text-align:center;">
+        <div style="font-size:12px;color:#78350f;margin-bottom:4px;">TEMPORARY PASSWORD</div>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:700;color:#78350f;">{safe_password}</div>
+      </div>
+      <p style="color:#57534e;">Login email: <b>{safe_to}</b></p>
+      <p><a href="{safe_login}" style="background:#d97706;color:white;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Sign in</a></p>
+      <p style="color:#a8a29e;font-size:12px;margin-top:24px;">If you didn't expect this, please contact your facility coordinator.</p>
+    </div>
+    """
+    return send_email(to, subject, html_body)
+
+
+def send_reset_email(to: str, name: str, reset_link: str) -> dict:
+    safe_name = _escape(name)
+    safe_link = _escape(reset_link)
+    subject = "Reset your Meal Register password"
+    html_body = f"""
+    <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#1c1917;">Password reset</h2>
+      <p style="color:#57534e;line-height:1.5;">Hi {safe_name}, use the link below to reset your password. This link expires in 2 hours.</p>
+      <p><a href="{safe_link}" style="background:#d97706;color:white;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Reset password</a></p>
+      <p style="color:#a8a29e;font-size:12px;">Or copy this link:<br/><code>{safe_link}</code></p>
+    </div>
+    """
+    return send_email(to, subject, html_body)
+
+
+def send_cutoff_reminder(to: str, name: str, meal_name: str, cutoff: str) -> dict:
+    safe_name = _escape(name)
+    safe_meal = _escape(meal_name)
+    safe_cutoff = _escape(cutoff)
+    safe_app = _escape(f"{APP_BASE_URL}/me/today")
+    subject = f"Reminder: {meal_name} registration closes at {cutoff}"
+    html_body = f"""
+    <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#1c1917;">Register for {safe_meal}</h2>
+      <p style="color:#57534e;">Hi {safe_name}, you haven't registered for {safe_meal} today. If you're planning to eat, please register before <b>{safe_cutoff}</b>.</p>
+      <p><a href="{safe_app}" style="background:#d97706;color:white;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Open Meal Register</a></p>
+    </div>
+    """
+    return send_email(to, subject, html_body)
