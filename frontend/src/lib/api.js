@@ -13,7 +13,8 @@ export function readCsrfToken() {
   return decodeURIComponent(match.slice(CSRF_COOKIE.length + 1));
 }
 
-const baseURL = (process.env.REACT_APP_BACKEND_URL || "").replace(/\/$/, "") || "/api";
+const rawBase = (process.env.REACT_APP_BACKEND_URL || "").replace(/\/$/, "");
+const baseURL = rawBase ? `${rawBase}/api` : "/api";
 
 const client = axios.create({
   baseURL,
