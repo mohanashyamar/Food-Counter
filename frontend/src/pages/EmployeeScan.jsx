@@ -51,6 +51,21 @@ const safeStopScanner = async (scanner) => {
   }
 };
 
+/** Message fragment(s) that identify the html5-qrcode / browser play() race that
+ *  fires when the <video> element is removed from the DOM before play() resolves.
+ *  This is a known-benign rejection inside html5-qrcode; nothing user-visible breaks. */
+const BENIGN_PLAY_INTERRUPT_FRAGMENTS = [
+  "The play() request was interrupted",
+  "The play() request was interrupted because the media was removed from the document",
+  "The play() request was interrupted by a call to pause()",
+];
+
+const isBenignPlayInterrupt = (reason) => {
+  const msg =
+    (reason && (reason.message || reason.reason || (typeof reason === "string" ? reason : ""))) || "";
+  return BENIGN_PLAY_INTERRUPT_FRAGMENTS.some((f) => msg.includes(f));
+};
+
 export default function EmployeeScan() {
   const navigate = useNavigate();
   const scannerRef = useRef(null);
@@ -59,10 +74,31 @@ export default function EmployeeScan() {
   const [isStarting, setIsStarting] = useState(true);
   const [error, setError] = useState("");
 
+  // Window-level filter for the benign play() interrupt so it never reaches
+  // the CRA/webpack "uncaught runtime error" overlay. Scoped to this page's
+  // lifetime; removed on unmount.
+  useEffect(() => {
+    const onRejection = (event) => {
+      if (isBenignPlayInterrupt(event.reason)) {
+        event.preventDefault();
+      }
+    };
+    const onError = (event) => {
+      if (isBenignPlayInterrupt(event.error) || isBenignPlayInterrupt(event.message)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    window.addEventListener("error", onError, true);
+    return () => {
+      window.removeEventListener("unhandledrejection", onRejection);
+      window.removeEventListener("error", onError, true);
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    const scanner = new Html5Qrcode(SCANNER_ELEMENT_ID, /* verbose */ false);
-    scannerRef.current = scanner;
+    let scanner = null;
 
     const handleDecoded = async (decodedText) => {
       if (handledRef.current) return;
@@ -94,7 +130,7 @@ export default function EmployeeScan() {
           runningRef.current = false;
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !isBenignPlayInterrupt(err)) {
           setError(err?.message || "Camera permission denied or unavailable");
         }
       } finally {
@@ -102,10 +138,19 @@ export default function EmployeeScan() {
       }
     };
 
-    start();
+    // Delay scanner creation slightly so React StrictMode's phantom-mount
+    // (which immediately runs cleanup) never actually attaches a video element.
+    // Real mount cleanup will fire after this timer and simply clear it.
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      scanner = new Html5Qrcode(SCANNER_ELEMENT_ID, /* verbose */ false);
+      scannerRef.current = scanner;
+      start();
+    }, 60);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       const active = scannerRef.current;
       scannerRef.current = null;
       // Fire-and-forget; safeStopScanner never throws.
