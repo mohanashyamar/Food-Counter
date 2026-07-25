@@ -5,6 +5,7 @@ import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
 import { Camera, Loader2, UtensilsCrossed } from "lucide-react";
+import { isDuplicateScan } from "../lib/scanDedup";
 
 const SCANNER_ELEMENT_ID = "employee-qr-reader";
 
@@ -71,6 +72,7 @@ export default function EmployeeScan() {
   const scannerRef = useRef(null);
   const runningRef = useRef(false);
   const handledRef = useRef(false);
+  const lastScanRef = useRef(null);
   const [isStarting, setIsStarting] = useState(true);
   const [error, setError] = useState("");
 
@@ -102,6 +104,9 @@ export default function EmployeeScan() {
 
     const handleDecoded = async (decodedText) => {
       if (handledRef.current) return;
+      const now = Date.now();
+      if (isDuplicateScan(lastScanRef.current, decodedText, now)) return;
+      lastScanRef.current = { token: decodedText, ts: now };
       const path = resolveCollectPath(decodedText);
       if (!path) {
         toast.error("Not a Meal Register counter QR");

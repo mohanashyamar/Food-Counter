@@ -8,6 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { FileText, Sheet, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { fetchBusinessToday, isWeekendIso } from "../lib/business-date";
+import { isIsoDate } from "../lib/iso-date";
 
 const MEALS = ["breakfast", "lunch", "snacks"];
 
@@ -24,7 +25,7 @@ export default function AdminReports() {
   }, []);
 
   const load = async () => {
-    if (!date) return;
+    if (!isIsoDate(date)) return;
     const { data } = await client.get(`/admin/report/${date}/${meal}/list`);
     setRows(data.rows); setStats(data.stats);
   };
@@ -33,6 +34,10 @@ export default function AdminReports() {
   useEffect(() => { client.get("/admin/employees").then((r) => setEmps(r.data.filter((e) => e.role === "employee" && e.status === "active"))); }, []);
 
   const download = async (kind) => {
+    if (!isIsoDate(date)) {
+      toast.error("Pick a valid date");
+      return;
+    }
     const url = `${client.defaults.baseURL}/admin/report/${date}/${meal}/${kind}`;
     const res = await fetch(url, {
       credentials: "include",
@@ -46,6 +51,10 @@ export default function AdminReports() {
   };
 
   const addWalkin = async (empId) => {
+    if (!isIsoDate(date)) {
+      toast.error("Pick a valid date");
+      return;
+    }
     try {
       const { data } = await client.post("/counter/walkin", { employee_id: empId, meal, date });
       if (data.status === "ok") toast.success("Walk-in added"); else toast.error(data.message);

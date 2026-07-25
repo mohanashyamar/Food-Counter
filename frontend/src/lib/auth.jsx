@@ -35,7 +35,19 @@ export function AuthProvider({ children }) {
     setLoading(true);
     try {
       const { data } = await client.post("/auth/login", { email, password });
-      return applyAuthPayload(data, email);
+      const payload = applyAuthPayload(data, email);
+      try {
+        const { data: status } = await client.get("/auth/webauthn/status");
+        if (status.enabled) {
+          const { data: creds } = await client.get("/auth/webauthn/credentials");
+          if (Array.isArray(creds) && creds.length > 0) {
+            setPasskeyHintEmail(email);
+          }
+        }
+      } catch {
+        /* passkeys optional */
+      }
+      return payload;
     } finally { setLoading(false); }
   }, [applyAuthPayload]);
 

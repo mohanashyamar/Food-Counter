@@ -29,6 +29,7 @@ from fastapi import (APIRouter, BackgroundTasks, Depends, FastAPI, File,
                      HTTPException, Request, Response, UploadFile)
 from fastapi.concurrency import run_in_threadpool
 from openpyxl import load_workbook
+from pydantic import ValidationError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.middleware.cors import CORSMiddleware
@@ -37,10 +38,10 @@ from starlette.responses import JSONResponse
 from bootstrap_admin import ensure_provisional_admin
 from cookie_auth import (UNSAFE_METHODS, clear_session_cookies, csrf_header_matches,
                          new_csrf_token, read_session_id, set_session_cookies)
-from email_service import send_reset_email, send_temp_password_email
+from email_service import send_reset_email, send_temp_password_email, send_test_email
 import mfa_service
-from models import (AttendanceCutoffUpdate, AttendanceDayStatus,
-                    BulkAttendanceIn, ChangePasswordIn, CheckInResult,
+from models import (AdminSettingsPatchIn, AdminTestEmailIn, AttendanceCutoffUpdate,
+                    AttendanceDayStatus, BulkAttendanceIn, ChangePasswordIn, CheckInResult,
                     CompleteSetupIn, EmployeeIn, EmployeePatch, FirstLoginIn,
                     ForgotPasswordIn, HolidayIn, LoginIn, ManualCheckInIn,
                     MealTypeOut, MfaCodeIn, PushSubscriptionIn, ResetPasswordIn,
@@ -48,7 +49,7 @@ from models import (AttendanceCutoffUpdate, AttendanceDayStatus,
                     WebAuthnLoginVerifyIn, WebAuthnRegisterVerifyIn)
 from mongo_client import create_mongo_client, get_db_name
 from production_config import assert_production_config
-from push_service import VAPID_PUBLIC_KEY, push_configured, send_push
+from push_service import push_configured, send_push, vapid_public_key
 from rate_limit import rate_limit
 from reports import generate_excel, generate_pdf
 from secrets_provider import get_secret
@@ -56,6 +57,7 @@ from security import (MIN_PASSWORD_LENGTH, create_reset_token,
                       decode_reset_token, hash_password, verify_password)
 from security_headers import SecurityHeadersMiddleware
 import session_service
+import settings_service
 import webauthn_service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -79,14 +81,14 @@ reminders_sent_col = db.reminders_sent  # dedup marker: one row per (date, meal)
 sessions_col = db.sessions
 webauthn_credentials_col = db.webauthn_credentials
 webauthn_challenges_col = db.webauthn_challenges
+app_settings_col = db.app_settings
 session_service.init_sessions(sessions_col)
 webauthn_service.init_webauthn(webauthn_credentials_col, webauthn_challenges_col)
+settings_service.init_settings(app_settings_col)
 
-BUSINESS_TZ = ZoneInfo(os.environ.get("BUSINESS_TZ", "Asia/Kolkata"))
 EMAIL_LOG_TTL_SECONDS = 60 * 60 * 24 * 90  # 90 days
-PUSH_REMINDERS_ENABLED = os.environ.get("PUSH_REMINDERS_ENABLED", "true").lower() == "true"
-PUSH_REMINDER_LEAD_MINUTES = int(os.environ.get("PUSH_REMINDER_LEAD_MINUTES", "30"))
-scheduler = AsyncIOScheduler(timezone=BUSINESS_TZ)
+_SCHEDULER_TZ = ZoneInfo(os.environ.get("BUSINESS_TZ", "Asia/Kolkata"))
+scheduler = AsyncIOScheduler(timezone=_SCHEDULER_TZ)
 
 MEALS = [
     {"key": "breakfast", "name": "Breakfast", "default_cutoff": "08:00"},
@@ -109,9 +111,17 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _business_tz() -> ZoneInfo:
+    """Effective business timezone (DB settings override env)."""
+    try:
+        return ZoneInfo(settings_service.get().business_tz)
+    except Exception:
+        return ZoneInfo("Asia/Kolkata")
+
+
 def _now_business() -> datetime:
     """Current time in the configured business timezone (for cutoff rules)."""
-    return datetime.now(BUSINESS_TZ)
+    return datetime.now(_business_tz())
 
 
 def _today_iso() -> str:
@@ -312,6 +322,7 @@ async def _startup():
     assert_production_config()
     await users_col.create_index("email", unique=True)
     await users_col.create_index("id", unique=True)
+    await users_col.create_index("employee_code", unique=True)
     await sessions_col.create_index("id", unique=True)
     await sessions_col.create_index("user_id")
     await sessions_col.create_index("expires_at", expireAfterSeconds=0)
@@ -336,20 +347,21 @@ async def _startup():
     await reminders_sent_col.create_index([("date", 1), ("meal", 1)], unique=True)
     await reminders_sent_col.create_index("sent_at", expireAfterSeconds=60 * 60 * 24 * 7)
     await _get_meal_config()
+    await settings_service.refresh_cache()
     await _seed_demo()
     await ensure_provisional_admin(
         users_col,
         now_iso=lambda: _iso(_now()),
         sessions_col=sessions_col,
     )
-    if PUSH_REMINDERS_ENABLED and push_configured():
-        scheduler.add_job(
-            _send_cutoff_reminders, "interval", minutes=5,
-            id="cutoff_reminders", coalesce=True, max_instances=1, misfire_grace_time=60,
-        )
-        scheduler.start()
-    elif PUSH_REMINDERS_ENABLED:
-        log.warning("PUSH_REMINDERS_ENABLED but VAPID keys are not configured; reminders disabled")
+    scheduler.add_job(
+        _send_cutoff_reminders, "interval", minutes=5,
+        id="cutoff_reminders", coalesce=True, max_instances=1, misfire_grace_time=60,
+    )
+    scheduler.start()
+    cfg = settings_service.get()
+    if cfg.push_reminders_enabled and not push_configured():
+        log.warning("Push reminders enabled but VAPID keys are not configured")
 
 
 async def _ensure_active_reg_index():
@@ -449,7 +461,11 @@ async def login(body: LoginIn, response: Response):
     return await _establish_session(response, u, mfa_verified=mfa_ok)
 
 
-@api.post("/auth/complete-setup", response_model=TokenOut, dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/complete-setup",
+    response_model=TokenOut,
+    dependencies=[Depends(require_csrf), Depends(rate_limit("complete-setup"))],
+)
 async def complete_setup(body: CompleteSetupIn, response: Response, user=Depends(current_user)):
     """Finish provisional admin bootstrap: set real email + password (atomic)."""
     if not user.get("must_complete_setup"):
@@ -496,7 +512,7 @@ async def first_login(body: FirstLoginIn, response: Response):
     return await _establish_session(response, u, mfa_verified=True)
 
 
-@api.post("/auth/change-password")
+@api.post("/auth/change-password", dependencies=[Depends(rate_limit("change-password"))])
 async def change_password(body: ChangePasswordIn, response: Response, user=Depends(current_user)):
     if not verify_password(body.old_password, user.get("password_hash", "")):
         raise HTTPException(401, "Old password is incorrect")
@@ -560,7 +576,10 @@ async def me(user=Depends(current_user)):
     return _serialize({k: v for k, v in user.items() if k not in ("password_hash", "mfa_secret_enc", "mfa_recovery_hashes")})
 
 
-@api.post("/auth/mfa/enroll", dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/mfa/enroll",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("mfa-enroll"))],
+)
 async def mfa_enroll(user=Depends(require_roles_pre_mfa("admin"))):
     """Begin TOTP enrollment for an admin. Returns otpauth URI (show as QR once)."""
     if user.get("mfa_enabled"):
@@ -576,7 +595,10 @@ async def mfa_enroll(user=Depends(require_roles_pre_mfa("admin"))):
     }
 
 
-@api.post("/auth/mfa/confirm", dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/mfa/confirm",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("mfa-confirm"))],
+)
 async def mfa_confirm(body: MfaCodeIn, user=Depends(require_roles_pre_mfa("admin"))):
     """Confirm enrollment with a TOTP code; returns one-time recovery codes."""
     enc = user.get("mfa_secret_enc")
@@ -595,7 +617,11 @@ async def mfa_confirm(body: MfaCodeIn, user=Depends(require_roles_pre_mfa("admin
     return {"ok": True, "recovery_codes": plain_codes}
 
 
-@api.post("/auth/mfa/verify", response_model=TokenOut, dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/mfa/verify",
+    response_model=TokenOut,
+    dependencies=[Depends(require_csrf), Depends(rate_limit("mfa-verify", max_requests=5))],
+)
 async def mfa_verify(body: MfaCodeIn, response: Response, user=Depends(require_roles_pre_mfa("admin"))):
     """Complete admin login MFA challenge (TOTP or recovery code)."""
     if not user.get("mfa_enabled"):
@@ -790,23 +816,29 @@ async def add_employee(body: EmployeeIn, background: BackgroundTasks, user=Depen
     existing = await users_col.find_one({"email": body.email.lower()})
     if existing:
         raise HTTPException(400, "Email already exists")
+    code_taken = await users_col.find_one({"employee_code": body.employee_code})
+    if code_taken:
+        raise HTTPException(400, "Employee code already exists")
     temp = _random_password(10)
     uid = secrets.token_hex(8)
-    await users_col.insert_one({
-        "id": uid,
-        "email": body.email.lower(),
-        "name": body.name,
-        "employee_code": body.employee_code,
-        "department": body.department,
-        "phone": body.phone or "",
-        "role": "employee",
-        "status": "active",
-        "password_hash": hash_password(temp),
-        "password_set": False,
-        "temp_password": None,
-        "token_version": 0,
-        "created_at": _iso(_now()),
-    })
+    try:
+        await users_col.insert_one({
+            "id": uid,
+            "email": body.email.lower(),
+            "name": body.name.strip(),
+            "employee_code": body.employee_code.strip(),
+            "department": body.department.strip(),
+            "phone": (body.phone or "").strip(),
+            "role": "employee",
+            "status": "active",
+            "password_hash": hash_password(temp),
+            "password_set": False,
+            "temp_password": None,
+            "token_version": 0,
+            "created_at": _iso(_now()),
+        })
+    except DuplicateKeyError:
+        raise HTTPException(400, "Email or employee code already exists")
     background.add_task(_dispatch_email, send_temp_password_email, body.email, body.name, temp)
     await _audit("add_employee", user["id"], f"user:{uid}")
     return {"id": uid, "temp_password": temp}
@@ -843,6 +875,11 @@ async def regenerate_password(emp_id: str, background: BackgroundTasks, user=Dep
     return {"temp_password": temp}
 
 
+BULK_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+BULK_UPLOAD_MAX_ROWS = 2000
+BULK_UPLOAD_SUFFIXES = (".csv", ".xlsx", ".xlsm")
+
+
 def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
     """Parse CSV or Excel employee bulk-upload into normalized row dicts.
 
@@ -851,6 +888,8 @@ def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
     """
     required = {"name", "employee_code", "email", "department"}
     name = (filename or "").lower()
+    if not name.endswith(BULK_UPLOAD_SUFFIXES):
+        raise HTTPException(400, "Upload a .csv, .xlsx, or .xlsm file")
     rows: list[dict] = []
     if name.endswith((".xlsx", ".xlsm")):
         wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
@@ -867,19 +906,23 @@ def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
                 continue
             row = {headers[i]: ("" if values[i] is None else str(values[i]).strip()) for i in range(len(headers))}
             rows.append(row)
-        return rows
-    raw = content.decode("utf-8-sig", errors="ignore")
-    reader = csv.DictReader(io.StringIO(raw))
-    if not required.issubset({(h or "").strip().lower() for h in (reader.fieldnames or [])}):
-        raise HTTPException(400, f"CSV missing required columns. Need {sorted(required)}")
-    for row in reader:
-        rows.append({(k or "").strip().lower(): (v or "").strip() for k, v in row.items()})
+    else:
+        raw = content.decode("utf-8-sig", errors="ignore")
+        reader = csv.DictReader(io.StringIO(raw))
+        if not required.issubset({(h or "").strip().lower() for h in (reader.fieldnames or [])}):
+            raise HTTPException(400, f"CSV missing required columns. Need {sorted(required)}")
+        for row in reader:
+            rows.append({(k or "").strip().lower(): (v or "").strip() for k, v in row.items()})
+    if len(rows) > BULK_UPLOAD_MAX_ROWS:
+        raise HTTPException(400, f"Too many rows (max {BULK_UPLOAD_MAX_ROWS})")
     return rows
 
 
 @api.post("/admin/employees/bulk-upload")
 async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...), user=Depends(require_roles("admin"))):
     content = await file.read()
+    if len(content) > BULK_UPLOAD_MAX_BYTES:
+        raise HTTPException(400, f"File too large (max {BULK_UPLOAD_MAX_BYTES // (1024 * 1024)} MB)")
     try:
         parsed = _parse_employee_upload_rows(file.filename or "", content)
     except HTTPException:
@@ -888,35 +931,62 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
         log.exception("employee bulk upload parse failed: %s", err)
         raise HTTPException(400, "Could not read file. Upload a .csv or .xlsx with the required columns.")
     created, errors, temp_creds = [], [], []
+    seen_emails: set[str] = set()
+    seen_codes: set[str] = set()
     for i, row in enumerate(parsed, start=2):
-        email = row.get("email", "").lower()
-        if not email or "@" not in email:
-            errors.append({"row": i, "error": "invalid email"})
+        try:
+            validated = EmployeeIn(
+                name=row.get("name", ""),
+                employee_code=row.get("employee_code", ""),
+                email=row.get("email", ""),
+                department=row.get("department", ""),
+                phone=row.get("phone", "") or "",
+            )
+        except ValidationError as err:
+            msg = "; ".join(e.get("msg", "invalid") for e in err.errors()[:3])
+            errors.append({"row": i, "error": msg})
             continue
-        existing = await users_col.find_one({"email": email})
+        email = str(validated.email).lower()
+        code = validated.employee_code.strip()
+        if email in seen_emails:
+            errors.append({"row": i, "error": f"duplicate email in file {email}"})
+            continue
+        if code in seen_codes:
+            errors.append({"row": i, "error": f"duplicate employee_code in file {code}"})
+            continue
+        seen_emails.add(email)
+        seen_codes.add(code)
+        existing = await users_col.find_one({"$or": [{"email": email}, {"employee_code": code}]})
         if existing:
-            errors.append({"row": i, "error": f"duplicate email {email}"})
+            if existing.get("email") == email:
+                errors.append({"row": i, "error": f"duplicate email {email}"})
+            else:
+                errors.append({"row": i, "error": f"duplicate employee_code {code}"})
             continue
         temp = _random_password(10)
         uid = secrets.token_hex(8)
-        await users_col.insert_one({
-            "id": uid,
-            "email": email,
-            "name": row.get("name", ""),
-            "employee_code": row.get("employee_code", ""),
-            "department": row.get("department", ""),
-            "phone": row.get("phone", ""),
-            "role": "employee",
-            "status": "active",
-            "password_hash": hash_password(temp),
-            "password_set": False,
-            "temp_password": None,
-            "token_version": 0,
-            "created_at": _iso(_now()),
-        })
-        background.add_task(_dispatch_email, send_temp_password_email, email, row.get("name", ""), temp)
+        try:
+            await users_col.insert_one({
+                "id": uid,
+                "email": email,
+                "name": validated.name.strip(),
+                "employee_code": code,
+                "department": validated.department.strip(),
+                "phone": (validated.phone or "").strip(),
+                "role": "employee",
+                "status": "active",
+                "password_hash": hash_password(temp),
+                "password_set": False,
+                "temp_password": None,
+                "token_version": 0,
+                "created_at": _iso(_now()),
+            })
+        except DuplicateKeyError:
+            errors.append({"row": i, "error": "email or employee_code already exists"})
+            continue
+        background.add_task(_dispatch_email, send_temp_password_email, email, validated.name, temp)
         created.append(uid)
-        temp_creds.append({"email": email, "name": row.get("name", ""), "temp_password": temp})
+        temp_creds.append({"email": email, "name": validated.name, "temp_password": temp})
     await _audit("bulk_upload", user["id"], "employees", {"created": len(created), "errors": len(errors)})
     return {"created_count": len(created), "errors": errors, "credentials": temp_creds}
 
@@ -1066,7 +1136,7 @@ async def my_history(response: Response, offset: int = 0, limit: int = 500, user
 # ---------------- Push notifications ----------------
 @api.get("/push/vapid-public-key")
 async def push_vapid_public_key():
-    return {"public_key": VAPID_PUBLIC_KEY, "enabled": push_configured()}
+    return {"public_key": vapid_public_key(), "enabled": push_configured()}
 
 
 @api.post("/me/push-subscribe")
@@ -1092,15 +1162,19 @@ async def push_unsubscribe(endpoint: str, user=Depends(current_user)):
 
 async def _send_cutoff_reminders():
     """Notify undeclared employees before cutoff. Claim-after-success for retry safety."""
+    await settings_service.refresh_cache()
+    cfg = settings_service.get()
+    if not cfg.push_reminders_enabled or not push_configured():
+        return
     now = _now_business()
     today = now.date()
     today_iso = today.isoformat()
     if await _is_holiday(today_iso):
         return
     hhmm = await _get_attendance_cutoff_str()
-    cutoff_dt = datetime.combine(today, _parse_hhmm(hhmm), tzinfo=BUSINESS_TZ)
+    cutoff_dt = datetime.combine(today, _parse_hhmm(hhmm), tzinfo=_business_tz())
     minutes_left = (cutoff_dt - now).total_seconds() / 60
-    if not (0 < minutes_left <= PUSH_REMINDER_LEAD_MINUTES):
+    if not (0 < minutes_left <= cfg.push_reminder_lead_minutes):
         return
     try:
         await reminders_sent_col.insert_one({
@@ -1441,6 +1515,53 @@ async def emails_log(response: Response, offset: int = 0, limit: int = 100, user
     return docs
 
 
+@api.get("/admin/settings")
+async def admin_get_settings(user=Depends(require_roles("admin"))):
+    return await settings_service.get_public_admin()
+
+
+@api.get("/admin/settings/runtime")
+async def admin_get_runtime(user=Depends(require_roles("admin"))):
+    return settings_service.get_runtime_digest()
+
+
+@api.patch(
+    "/admin/settings",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("admin-settings", max_requests=20))],
+)
+async def admin_patch_settings(body: AdminSettingsPatchIn, user=Depends(require_roles("admin"))):
+    try:
+        result = await settings_service.patch_settings(body.model_dump(exclude_unset=True))
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    audit_meta = result.pop("_audit_meta", {})
+    await _audit("update_settings", user["id"], "app_settings", audit_meta)
+    return result
+
+
+@api.post(
+    "/admin/settings/test-email",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("admin-test-email", max_requests=5))],
+)
+async def admin_test_email(body: AdminTestEmailIn, background: BackgroundTasks, user=Depends(require_roles("admin"))):
+    await settings_service.refresh_cache()
+    if not settings_service.get().sendgrid_api_key:
+        raise HTTPException(400, "SendGrid API key is not configured")
+    background.add_task(_dispatch_email, send_test_email, body.to.lower())
+    await _audit("test_email", user["id"], f"email:{body.to.lower()}")
+    return {"ok": True, "to": body.to.lower()}
+
+
+@api.post(
+    "/admin/settings/generate-vapid",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("admin-vapid", max_requests=5))],
+)
+async def admin_generate_vapid(user=Depends(require_roles("admin"))):
+    keys = await settings_service.store_generated_vapid()
+    await _audit("generate_vapid", user["id"], "app_settings", {"vapid_public_key": "rotated"})
+    return keys
+
+
 @api.get("/admin/audit/verify-chain")
 async def audit_verify_chain(user=Depends(require_roles("admin"))):
     """Verify audit log hash-chain integrity (tamper detection)."""
@@ -1471,7 +1592,7 @@ async def audit_verify_chain(user=Depends(require_roles("admin"))):
 @api.get("/meta/today")
 async def business_today():
     """Canonical business-timezone calendar date for frontend alignment."""
-    return {"date": _today_iso(), "tz": os.environ.get("BUSINESS_TZ", "Asia/Kolkata")}
+    return {"date": _today_iso(), "tz": settings_service.get().business_tz}
 
 
 @api.get("/")

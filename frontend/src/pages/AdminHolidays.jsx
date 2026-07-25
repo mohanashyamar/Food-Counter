@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import client from "../lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { fetchBusinessToday } from "../lib/business-date";
+import { holidayCreateSchema } from "../lib/schemas/auth";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,20 +23,38 @@ import {
 
 export default function AdminHolidays() {
   const [rows, setRows] = useState([]);
-  const [date, setDate] = useState("");
-  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
+  const form = useForm({
+    resolver: zodResolver(holidayCreateSchema),
+    defaultValues: { date: "", reason: "" },
+  });
 
   const load = async () => { const { data } = await client.get("/holidays"); setRows(data); };
   useEffect(() => {
     load();
-    fetchBusinessToday().then(setDate).catch(() => {});
-  }, []);
+    fetchBusinessToday()
+      .then((today) => form.setValue("date", today))
+      .catch(() => {});
+  }, [form]);
 
-  const add = async () => {
-    try { await client.post("/admin/holidays", { date, reason }); toast.success("Holiday added"); setReason(""); load(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Failed"); }
-  };
+  const add = form.handleSubmit(async (values) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await client.post("/admin/holidays", {
+        date: values.date,
+        reason: (values.reason || "").trim(),
+      });
+      toast.success("Holiday added");
+      form.setValue("reason", "");
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Failed");
+    } finally {
+      setSaving(false);
+    }
+  });
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
@@ -47,10 +68,28 @@ export default function AdminHolidays() {
       <h1 className="text-3xl font-display font-semibold mb-6">Holidays</h1>
       <Card className="mb-4">
         <CardHeader><CardTitle>Add holiday</CardTitle></CardHeader>
-        <CardContent className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1.5"><Label>Date</Label><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="holiday-date" /></div>
-          <div className="space-y-1.5 flex-1"><Label>Reason (optional)</Label><Input value={reason} onChange={(e) => setReason(e.target.value)} data-testid="holiday-reason" placeholder="Independence Day" /></div>
-          <Button onClick={add} data-testid="holiday-add"><Plus size={14} className="mr-1" /> Add</Button>
+        <CardContent>
+          <Form {...form}>
+            <form onSubmit={add} className="flex flex-wrap items-end gap-3">
+              <FormField control={form.control} name="date" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Date</FormLabel>
+                  <FormControl><Input type="date" {...field} data-testid="holiday-date" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="reason" render={({ field }) => (
+                <FormItem className="flex-1 min-w-[12rem]">
+                  <FormLabel>Reason (optional)</FormLabel>
+                  <FormControl><Input {...field} data-testid="holiday-reason" placeholder="Independence Day" maxLength={200} /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <Button type="submit" disabled={saving} data-testid="holiday-add">
+                <Plus size={14} className="mr-1" /> {saving ? "Adding…" : "Add"}
+              </Button>
+            </form>
+          </Form>
         </CardContent>
       </Card>
       <Card>

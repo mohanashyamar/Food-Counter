@@ -5,6 +5,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Badge } from "../components/ui/badge";
 import { fetchBusinessToday } from "../lib/business-date";
+import { isIsoDate } from "../lib/iso-date";
 
 export default function AdminReconciliation() {
   const [date, setDate] = useState("");
@@ -15,7 +16,7 @@ export default function AdminReconciliation() {
   }, []);
 
   useEffect(() => {
-    if (!date) return;
+    if (!isIsoDate(date)) return;
     client.get(`/admin/reconciliation/${date}`).then((r) => setData(r.data));
   }, [date]);
 

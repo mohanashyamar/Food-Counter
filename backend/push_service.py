@@ -4,26 +4,28 @@ Mirrors email_service.py's shape: a blocking send function that returns a
 record dict, meant to be called via run_in_threadpool/BackgroundTasks so it
 never blocks the request/event loop.
 
-To generate a keypair for a new environment:
-    python -c "from py_vapid import Vapid02; v=Vapid02(); v.generate_keys(); print(v.private_pem().decode())"
-See .env.example for where VAPID_PUBLIC_KEY (base64url, uncompressed point)
-and VAPID_PRIVATE_KEY (PEM) are configured.
+Configuration is resolved at call time via settings_service (DB over env).
+Generate keys from Admin Settings or:
+
+    python -c "from settings_service import generate_vapid_keypair; print(generate_vapid_keypair())"
 """
 import json
 import logging
-import os
 
 from pywebpush import WebPushException, webpush
 
-log = logging.getLogger("push_service")
+import settings_service
 
-VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
-VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
-VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "mailto:noreply@example.com")
+log = logging.getLogger("push_service")
 
 
 def push_configured() -> bool:
-    return bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY)
+    cfg = settings_service.get()
+    return bool(cfg.vapid_public_key and cfg.vapid_private_key)
+
+
+def vapid_public_key() -> str:
+    return settings_service.get().vapid_public_key
 
 
 def send_push(subscription: dict, title: str, body: str, url: str = "/") -> dict:
@@ -38,7 +40,8 @@ def send_push(subscription: dict, title: str, body: str, url: str = "/") -> dict
         "expired": False,
         "config_error": False,
     }
-    if not push_configured():
+    cfg = settings_service.get()
+    if not (cfg.vapid_public_key and cfg.vapid_private_key):
         log.warning("VAPID keys not configured; push not sent")
         record["config_error"] = True
         return record
@@ -47,8 +50,8 @@ def send_push(subscription: dict, title: str, body: str, url: str = "/") -> dict
         webpush(
             subscription_info=subscription,
             data=payload,
-            vapid_private_key=VAPID_PRIVATE_KEY,
-            vapid_claims={"sub": VAPID_SUBJECT},
+            vapid_private_key=cfg.vapid_private_key,
+            vapid_claims={"sub": cfg.vapid_subject},
         )
         record["sent_ok"] = True
     except WebPushException as err:

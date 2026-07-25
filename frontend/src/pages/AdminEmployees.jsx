@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import client from "../lib/api";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -15,18 +17,24 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
-import { Label } from "../components/ui/label";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { UserPlus, Upload, RotateCcw, UserX, Search, Copy, CheckCircle2, Download } from "lucide-react";
 import { toast } from "sonner";
+import { employeeCreateSchema } from "../lib/schemas/auth";
 
 export default function AdminEmployees() {
   const [rows, setRows] = useState([]);
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [addForm, setAddForm] = useState({ name: "", employee_code: "", email: "", department: "", phone: "" });
   const fileRef = useRef();
   const [lastCreds, setLastCreds] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadErrors, setUploadErrors] = useState([]);
+  const addForm = useForm({
+    resolver: zodResolver(employeeCreateSchema),
+    defaultValues: { name: "", employee_code: "", email: "", department: "", phone: "" },
+  });
 
   const load = async () => { const { data } = await client.get("/admin/employees"); setRows(data); };
   useEffect(() => { load(); }, []);
@@ -37,19 +45,25 @@ export default function AdminEmployees() {
     return r.name.toLowerCase().includes(s) || (r.employee_code || "").toLowerCase().includes(s) || r.email.toLowerCase().includes(s) || (r.department || "").toLowerCase().includes(s);
   });
 
-  const addOne = async (e) => {
-    e.preventDefault();
+  const addOne = addForm.handleSubmit(async (values) => {
     try {
-      const { data } = await client.post("/admin/employees", addForm);
-      toast.success(`Added ${addForm.name}`);
-      setLastCreds([{ email: addForm.email, name: addForm.name, temp_password: data.temp_password }]);
-      setAddForm({ name: "", employee_code: "", email: "", department: "", phone: "" });
+      const payload = {
+        name: values.name.trim(),
+        employee_code: values.employee_code.trim(),
+        email: values.email,
+        department: values.department.trim(),
+        phone: (values.phone || "").trim(),
+      };
+      const { data } = await client.post("/admin/employees", payload);
+      toast.success(`Added ${payload.name}`);
+      setLastCreds([{ email: payload.email, name: payload.name, temp_password: data.temp_password }]);
+      addForm.reset({ name: "", employee_code: "", email: "", department: "", phone: "" });
       setAddOpen(false);
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Failed to add");
     }
-  };
+  });
 
   const activate = async (r) => {
     await client.patch(`/admin/employees/${r.id}`, { status: "active" });
@@ -77,16 +91,35 @@ export default function AdminEmployees() {
   const upload = async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    const name = (f.name || "").toLowerCase();
+    if (!name.endsWith(".csv") && !name.endsWith(".xlsx") && !name.endsWith(".xlsm")) {
+      toast.error("Upload a .csv, .xlsx, or .xlsm file");
+      e.target.value = "";
+      return;
+    }
+    const maxBytes = 2 * 1024 * 1024;
+    if (f.size > maxBytes) {
+      toast.error("File too large (max 2 MB)");
+      e.target.value = "";
+      return;
+    }
+    if (uploading) return;
+    setUploading(true);
+    setUploadErrors([]);
     const fd = new FormData();
     fd.append("file", f);
     try {
       const { data } = await client.post("/admin/employees/bulk-upload", fd, { headers: { "Content-Type": "multipart/form-data" } });
       toast.success(`Created ${data.created_count} employees (${data.errors?.length || 0} errors)`);
       setLastCreds(data.credentials || []);
+      setUploadErrors(Array.isArray(data.errors) ? data.errors : []);
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Bulk upload failed");
-    } finally { e.target.value = ""; }
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+    }
   };
 
   const copy = (text) => { navigator.clipboard.writeText(text); toast.success("Copied"); };
@@ -104,20 +137,52 @@ export default function AdminEmployees() {
             <Button type="button" variant="outline"><Download size={14} className="mr-1" /> Sample Excel</Button>
           </a>
           <input ref={fileRef} type="file" accept=".csv,.xlsx,.xlsm" hidden onChange={upload} data-testid="admin-employees-csv-file" />
-          <Button variant="outline" onClick={() => fileRef.current?.click()} data-testid="admin-employees-csv-upload-button"><Upload size={14} className="mr-1" /> Bulk upload</Button>
+          <Button variant="outline" disabled={uploading} onClick={() => fileRef.current?.click()} data-testid="admin-employees-csv-upload-button"><Upload size={14} className="mr-1" /> {uploading ? "Uploading…" : "Bulk upload"}</Button>
           <Dialog open={addOpen} onOpenChange={setAddOpen}>
             <DialogTrigger asChild><Button data-testid="admin-add-employee-button"><UserPlus size={14} className="mr-1" /> Add</Button></DialogTrigger>
             <DialogContent><DialogHeader><DialogTitle>Add employee</DialogTitle></DialogHeader>
-              <form onSubmit={addOne} className="space-y-3" data-testid="admin-add-employee-form">
-                <div className="space-y-1.5"><Label>Name</Label><Input required value={addForm.name} onChange={(e) => setAddForm((s) => ({ ...s, name: e.target.value }))} data-testid="add-emp-name" /></div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5"><Label>Employee code</Label><Input required value={addForm.employee_code} onChange={(e) => setAddForm((s) => ({ ...s, employee_code: e.target.value }))} data-testid="add-emp-code" /></div>
-                  <div className="space-y-1.5"><Label>Department</Label><Input required value={addForm.department} onChange={(e) => setAddForm((s) => ({ ...s, department: e.target.value }))} data-testid="add-emp-dept" /></div>
-                </div>
-                <div className="space-y-1.5"><Label>Email</Label><Input type="email" required value={addForm.email} onChange={(e) => setAddForm((s) => ({ ...s, email: e.target.value }))} data-testid="add-emp-email" /></div>
-                <div className="space-y-1.5"><Label>Phone (optional)</Label><Input value={addForm.phone} onChange={(e) => setAddForm((s) => ({ ...s, phone: e.target.value }))} /></div>
-                <DialogFooter><Button type="submit" data-testid="add-emp-submit">Create</Button></DialogFooter>
-              </form>
+              <Form {...addForm}>
+                <form onSubmit={addOne} className="space-y-3" data-testid="admin-add-employee-form">
+                  <FormField control={addForm.control} name="name" render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Name</FormLabel>
+                      <FormControl><Input {...field} data-testid="add-emp-name" maxLength={120} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField control={addForm.control} name="employee_code" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Employee code</FormLabel>
+                        <FormControl><Input {...field} data-testid="add-emp-code" maxLength={32} /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                    <FormField control={addForm.control} name="department" render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Department</FormLabel>
+                        <FormControl><Input {...field} data-testid="add-emp-dept" maxLength={120} /></FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )} />
+                  </div>
+                  <FormField control={addForm.control} name="email" render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Email</FormLabel>
+                      <FormControl><Input {...field} type="email" data-testid="add-emp-email" /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <FormField control={addForm.control} name="phone" render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Phone (optional)</FormLabel>
+                      <FormControl><Input {...field} maxLength={32} /></FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )} />
+                  <DialogFooter><Button type="submit" data-testid="add-emp-submit">Create</Button></DialogFooter>
+                </form>
+              </Form>
             </DialogContent>
           </Dialog>
         </div>
@@ -126,6 +191,20 @@ export default function AdminEmployees() {
       <div className="text-xs text-muted-foreground mb-3">
         Upload <span className="font-mono">.xlsx</span> or <span className="font-mono">.csv</span> with columns: <span className="font-mono">name, employee_code, email, department</span> (phone optional). Emails will receive temp passwords.
       </div>
+
+      {uploadErrors.length > 0 && (
+        <Card className="mb-4 border-destructive/30">
+          <CardHeader className="pb-2"><CardTitle className="text-sm">Bulk upload row errors</CardTitle></CardHeader>
+          <CardContent className="space-y-1 max-h-48 overflow-auto">
+            {uploadErrors.map((err) => (
+              <div key={`${err.row}-${err.error}`} className="text-xs text-muted-foreground">
+                Row {err.row}: {err.error}
+              </div>
+            ))}
+            <Button size="sm" variant="ghost" onClick={() => setUploadErrors([])}>Dismiss</Button>
+          </CardContent>
+        </Card>
+      )}
 
       {lastCreds && lastCreds.length > 0 && (
         <Card className="mb-4 border-[color:hsl(var(--warning)/0.35)] bg-[color:hsl(var(--warning)/0.08)]">

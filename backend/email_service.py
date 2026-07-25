@@ -4,66 +4,63 @@ Sending is synchronous/blocking (SendGrid HTTP client), so callers should invoke
 these helpers from a background task / threadpool. Each helper returns a record
 dict describing the attempt; persistence of that record is the caller's concern
 (see the email log collection in server.py).
+
+Configuration is resolved at call time via settings_service (DB over env).
 """
 import html
 import logging
-import os
 
 from sendgrid import SendGridAPIClient
 from sendgrid.helpers.mail import Mail, MailSettings, SandBoxMode
 
-log = logging.getLogger("email_service")
+import settings_service
 
-SENDGRID_API_KEY = os.environ.get("SENDGRID_API_KEY", "")
-FROM_EMAIL = os.environ.get("FROM_EMAIL", "noreply@example.com")
-FROM_NAME = os.environ.get("FROM_NAME", "Meal Registration")
-APP_BASE_URL = os.environ.get("APP_BASE_URL", "http://localhost:3000")
-# When true, mails go through SendGrid API but are not delivered (safe for dev/preview).
-# In production, verify sender + turn this off.
-SANDBOX = os.environ.get("SENDGRID_SANDBOX", "true").lower() == "true"
+log = logging.getLogger("email_service")
 
 
 def _escape(value: str) -> str:
     return html.escape(value or "", quote=True)
 
 
-def _record(to: str, subject: str, html_body: str, sent_ok: bool) -> dict:
+def _record(to: str, subject: str, html_body: str, sent_ok: bool, sandbox: bool) -> dict:
     return {
         "to": to,
         "subject": subject,
         "html": html_body,
         "sent_ok": sent_ok,
-        "sandbox": SANDBOX,
+        "sandbox": sandbox,
     }
 
 
 def send_email(to: str, subject: str, html_body: str) -> dict:
-    if not SENDGRID_API_KEY:
+    cfg = settings_service.get()
+    if not cfg.sendgrid_api_key:
         log.warning("SENDGRID_API_KEY missing; email to %s not sent", to)
-        return _record(to, subject, html_body, False)
+        return _record(to, subject, html_body, False, cfg.sendgrid_sandbox)
     try:
         m = Mail(
-            from_email=(FROM_EMAIL, FROM_NAME),
+            from_email=(cfg.from_email, cfg.from_name),
             to_emails=to,
             subject=subject,
             html_content=html_body,
         )
-        if SANDBOX:
+        if cfg.sendgrid_sandbox:
             m.mail_settings = MailSettings(sandbox_mode=SandBoxMode(True))
-        sg = SendGridAPIClient(SENDGRID_API_KEY)
+        sg = SendGridAPIClient(cfg.sendgrid_api_key)
         resp = sg.send(m)
         ok = resp.status_code in (200, 201, 202)
-        return _record(to, subject, html_body, ok)
+        return _record(to, subject, html_body, ok, cfg.sendgrid_sandbox)
     except Exception as err:
         log.exception("sendgrid send failed for %s: %s", to, err)
-        return _record(to, subject, html_body, False)
+        return _record(to, subject, html_body, False, cfg.sendgrid_sandbox)
 
 
 def send_temp_password_email(to: str, name: str, temp_password: str) -> dict:
+    cfg = settings_service.get()
     safe_name = _escape(name)
     safe_to = _escape(to)
     safe_password = _escape(temp_password)
-    safe_login = _escape(f"{APP_BASE_URL}/login")
+    safe_login = _escape(f"{cfg.app_base_url}/login")
     subject = "Welcome to Meal Register \u2014 your temporary password"
     html_body = f"""
     <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
@@ -98,16 +95,29 @@ def send_reset_email(to: str, name: str, reset_link: str) -> dict:
 
 
 def send_cutoff_reminder(to: str, name: str, meal_name: str, cutoff: str) -> dict:
+    cfg = settings_service.get()
     safe_name = _escape(name)
     safe_meal = _escape(meal_name)
     safe_cutoff = _escape(cutoff)
-    safe_app = _escape(f"{APP_BASE_URL}/me/today")
+    safe_app = _escape(f"{cfg.app_base_url}/me/today")
     subject = f"Reminder: {meal_name} registration closes at {cutoff}"
     html_body = f"""
     <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
       <h2 style="margin:0 0 8px;color:#1c1917;">Register for {safe_meal}</h2>
       <p style="color:#57534e;">Hi {safe_name}, you haven't registered for {safe_meal} today. If you're planning to eat, please register before <b>{safe_cutoff}</b>.</p>
       <p><a href="{safe_app}" style="background:#d97706;color:white;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Open Meal Register</a></p>
+    </div>
+    """
+    return send_email(to, subject, html_body)
+
+
+def send_test_email(to: str) -> dict:
+    """Send a one-off connectivity check from Admin Settings."""
+    subject = "Meal Register — test email"
+    html_body = """
+    <div style="font-family:Inter,system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#1c1917;">Test email</h2>
+      <p style="color:#57534e;line-height:1.5;">Your SendGrid settings are working.</p>
     </div>
     """
     return send_email(to, subject, html_body)

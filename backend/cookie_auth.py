@@ -1,4 +1,4 @@
-"""Cookie and CSRF helpers for httpOnly session auth."""
+"""Align cookie max_age with SESSION_TTL_MINUTES."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,8 @@ CSRF_COOKIE = os.environ.get("CSRF_COOKIE_NAME", "csrf_token")
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
 COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "lax")
 COOKIE_PATH = "/"
+SESSION_TTL_MINUTES = int(os.environ.get("SESSION_TTL_MINUTES", "720"))
+COOKIE_MAX_AGE = max(60, SESSION_TTL_MINUTES * 60)
 
 
 def new_csrf_token() -> str:
@@ -26,7 +28,7 @@ def set_session_cookies(response: Response, session_id: str, csrf_token: str) ->
         secure=COOKIE_SECURE,
         samesite=COOKIE_SAMESITE,
         path=COOKIE_PATH,
-        max_age=60 * 60 * 12,
+        max_age=COOKIE_MAX_AGE,
     )
     response.set_cookie(
         key=CSRF_COOKIE,
@@ -35,7 +37,7 @@ def set_session_cookies(response: Response, session_id: str, csrf_token: str) ->
         secure=COOKIE_SECURE,
         samesite=COOKIE_SAMESITE,
         path=COOKIE_PATH,
-        max_age=60 * 60 * 12,
+        max_age=COOKIE_MAX_AGE,
     )
 
 

@@ -1,13 +1,23 @@
 """PDF (reportlab) and Excel (openpyxl) report generators."""
 import io
-from typing import List, Dict
+from typing import Dict, List
 
-from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.lib import colors
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment, Font, PatternFill
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def sanitize_spreadsheet_cell(value: object) -> str:
+    """Neutralize Excel/CSV formula injection on user-influenced text cells."""
+    text = "" if value is None else str(value)
+    if text.startswith(_FORMULA_PREFIXES):
+        return f"'{text}"
+    return text
 
 
 def generate_pdf(rows: List[Dict], header: str, meta: str = "") -> bytes:
@@ -24,9 +34,9 @@ def generate_pdf(rows: List[Dict], header: str, meta: str = "") -> bytes:
     for i, r in enumerate(rows, start=1):
         data.append([
             str(i),
-            r.get("name", ""),
-            r.get("employee_code", ""),
-            r.get("department", ""),
+            sanitize_spreadsheet_cell(r.get("name", "")),
+            sanitize_spreadsheet_cell(r.get("employee_code", "")),
+            sanitize_spreadsheet_cell(r.get("department", "")),
             "Yes" if r.get("is_walk_in") else "No",
             "Yes" if r.get("checked_in") else "No",
         ])
@@ -67,9 +77,9 @@ def generate_excel(rows: List[Dict], header: str, meta: str = "") -> bytes:
     for i, r in enumerate(rows, start=1):
         ws.append([
             i,
-            r.get("name", ""),
-            r.get("employee_code", ""),
-            r.get("department", ""),
+            sanitize_spreadsheet_cell(r.get("name", "")),
+            sanitize_spreadsheet_cell(r.get("employee_code", "")),
+            sanitize_spreadsheet_cell(r.get("department", "")),
             "Yes" if r.get("is_walk_in") else "No",
             "Yes" if r.get("checked_in") else "No",
         ])

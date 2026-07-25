@@ -42,3 +42,17 @@ def test_assert_ok_when_production_configured(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
     assert pc.collect_production_config_errors() == []
     pc.assert_production_config()
+
+
+def test_app_base_url_must_appear_in_cors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    monkeypatch.setenv("CORS_ORIGINS", "https://other.example.com")
+    monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "false")
+    monkeypatch.setenv("JWT_SECRET", "x" * 32)
+    monkeypatch.setenv("QR_SECRET", "y" * 32)
+    monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
+    errors = pc.collect_production_config_errors()
+    assert any("APP_BASE_URL host must appear in CORS_ORIGINS" in e for e in errors)

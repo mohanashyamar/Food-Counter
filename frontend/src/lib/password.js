@@ -1,8 +1,6 @@
-/** Client-side password shape check (server still enforces the real policy). */
+import { passwordSchema } from "./schemas/auth";
+
+/** Client-side password shape check (mirrors backend `_validate_password`). */
 export function passwordLooksValid(password) {
-  const value = String(password || "");
-  if (value.length < 8) return false;
-  const hasLetter = /[A-Za-z]/.test(value);
-  const hasNumber = /\d/.test(value);
-  return hasLetter && hasNumber;
+  return passwordSchema.safeParse(password).success;
 }

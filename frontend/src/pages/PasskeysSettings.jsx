@@ -87,8 +87,7 @@ export default function PasskeysSettings() {
       ) : !enabled ? (
         <Card>
           <CardContent className="pt-6 text-sm text-muted-foreground">
-            Passkeys are not enabled on this server yet. An admin must set <code className="text-xs">WEBAUTHN_ENABLED=true</code> with HTTPS
-            (or localhost) and matching RP ID / origin.
+            Passkeys are not enabled yet. An admin can turn them on under Settings → Security (requires HTTPS; RP is derived from the app URL).
           </CardContent>
         </Card>
       ) : !isWebAuthnSupported() ? (

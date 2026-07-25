@@ -1,28 +1,35 @@
 import React, { useEffect, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
-import { passwordLooksValid } from "../lib/password";
+import { completeSetupSchema } from "../lib/schemas/auth";
 import { ShieldCheck } from "lucide-react";
 
 export default function CompleteSetupPage() {
   const { user, bootstrapped, loading: authLoading, completeSetup, logout } = useAuth();
   const nav = useNavigate();
-  const [name, setName] = useState(user?.name && user.name !== "Provisional Admin" ? user.name : "");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
   const [loading, setLoading] = useState(false);
+  const form = useForm({
+    resolver: zodResolver(completeSetupSchema),
+    defaultValues: {
+      name: "",
+      email: "",
+      new_password: "",
+      confirm: "",
+    },
+  });
 
   useEffect(() => {
     if (user?.name && user.name !== "Provisional Admin") {
-      setName(user.name);
+      form.setValue("name", user.name);
     }
-  }, [user?.name]);
+  }, [user?.name, form]);
 
   if (!bootstrapped || authLoading) {
     return <div className="min-h-dvh grid place-items-center text-sm text-muted-foreground">Loading…</div>;
@@ -30,24 +37,14 @@ export default function CompleteSetupPage() {
   if (!user) return <Navigate to="/login" replace />;
   if (!user.must_complete_setup) return <Navigate to="/" replace />;
 
-  const submit = async (e) => {
-    e.preventDefault();
-    const normalized = email.trim().toLowerCase();
-    if (!normalized.includes("@")) {
-      return toast.error("Enter a real email address");
-    }
-    if (normalized === "admin") {
-      return toast.error("Choose a real email address");
-    }
-    if (!passwordLooksValid(password)) {
-      return toast.error("Password must be at least 8 characters and include letters and numbers");
-    }
-    if (password !== confirm) {
-      return toast.error("Passwords do not match");
-    }
+  const submit = form.handleSubmit(async (values) => {
     setLoading(true);
     try {
-      await completeSetup({ email: normalized, new_password: password, name: name.trim() || undefined });
+      await completeSetup({
+        email: values.email,
+        new_password: values.new_password,
+        name: (values.name || "").trim() || undefined,
+      });
       toast.success("Admin account ready");
       nav("/admin", { replace: true });
     } catch (err) {
@@ -55,7 +52,7 @@ export default function CompleteSetupPage() {
     } finally {
       setLoading(false);
     }
-  };
+  });
 
   return (
     <div className="min-h-dvh header-wash flex items-center justify-center px-4 py-10">
@@ -73,63 +70,68 @@ export default function CompleteSetupPage() {
           </p>
         </CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="space-y-4" data-testid="complete-setup-form">
-            <div className="space-y-1.5">
-              <Label htmlFor="setup-name">Display name</Label>
-              <Input
-                id="setup-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Site Admin"
-                autoComplete="name"
-                data-testid="setup-name-input"
+          <Form {...form}>
+            <form onSubmit={submit} className="space-y-4" data-testid="complete-setup-form">
+              <FormField
+                control={form.control}
+                name="name"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Display name</FormLabel>
+                    <FormControl>
+                      <Input {...field} id="setup-name" placeholder="Site Admin" autoComplete="name" data-testid="setup-name-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="setup-email">Work email</Label>
-              <Input
-                id="setup-email"
-                type="email"
-                required
-                autoFocus
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@company.com"
-                autoComplete="username"
-                data-testid="setup-email-input"
+              <FormField
+                control={form.control}
+                name="email"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Work email</FormLabel>
+                    <FormControl>
+                      <Input {...field} id="setup-email" type="email" autoFocus placeholder="you@company.com" autoComplete="username" data-testid="setup-email-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="setup-password">New password</Label>
-              <Input
-                id="setup-password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="new-password"
-                data-testid="setup-password-input"
+              <FormField
+                control={form.control}
+                name="new_password"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>New password</FormLabel>
+                    <FormControl>
+                      <Input {...field} id="setup-password" type="password" autoComplete="new-password" data-testid="setup-password-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="setup-confirm">Confirm password</Label>
-              <Input
-                id="setup-confirm"
-                type="password"
-                required
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
-                autoComplete="new-password"
-                data-testid="setup-confirm-input"
+              <FormField
+                control={form.control}
+                name="confirm"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Confirm password</FormLabel>
+                    <FormControl>
+                      <Input {...field} id="setup-confirm" type="password" autoComplete="new-password" data-testid="setup-confirm-input" />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-            </div>
-            <Button className="w-full" disabled={loading} data-testid="setup-submit">
-              {loading ? "Saving…" : "Finish setup"}
-            </Button>
-            <Button type="button" variant="ghost" className="w-full" onClick={logout} data-testid="setup-cancel">
-              Sign out
-            </Button>
-          </form>
+              <Button className="w-full" disabled={loading} data-testid="setup-submit">
+                {loading ? "Saving…" : "Finish setup"}
+              </Button>
+              <Button type="button" variant="ghost" className="w-full" onClick={logout} data-testid="setup-cancel">
+                Sign out
+              </Button>
+            </form>
+          </Form>
         </CardContent>
       </Card>
     </div>

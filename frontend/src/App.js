@@ -23,6 +23,7 @@ import AdminReports from "./pages/AdminReports";
 import AdminReconciliation from "./pages/AdminReconciliation";
 import AdminAudit from "./pages/AdminAudit";
 import AdminEmailsLog from "./pages/AdminEmailsLog";
+import AdminSettings from "./pages/AdminSettings";
 import CounterScan from "./pages/CounterScan";
 import PasskeysSettings from "./pages/PasskeysSettings";
 
@@ -69,6 +70,7 @@ export default function App() {
           <Route path="/admin/reconciliation" element={<RoleGate roles={["admin"]}><Shell><AdminReconciliation /></Shell></RoleGate>} />
           <Route path="/admin/audit" element={<RoleGate roles={["admin"]}><Shell><AdminAudit /></Shell></RoleGate>} />
           <Route path="/admin/emails" element={<RoleGate roles={["admin"]}><Shell><AdminEmailsLog /></Shell></RoleGate>} />
+          <Route path="/admin/settings" element={<RoleGate roles={["admin"]}><Shell><AdminSettings /></Shell></RoleGate>} />
 
           <Route path="/counter" element={<RoleGate roles={["counter", "admin"]}><Shell><CounterScan /></Shell></RoleGate>} />
 

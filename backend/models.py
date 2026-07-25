@@ -21,7 +21,7 @@ MealKey = Literal["breakfast", "lunch", "snacks"]
 class LoginIn(BaseModel):
     """Login identifier is usually an email; provisional bootstrap uses ``admin``."""
     email: str = Field(min_length=1, max_length=254)
-    password: str
+    password: str = Field(min_length=1, max_length=128)
 
 
 class TokenOut(BaseModel):
@@ -46,8 +46,8 @@ class CompleteSetupIn(BaseModel):
 
 class FirstLoginIn(BaseModel):
     email: EmailStr
-    temp_password: str
-    new_password: str
+    temp_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ForgotPasswordIn(BaseModel):
@@ -55,13 +55,13 @@ class ForgotPasswordIn(BaseModel):
 
 
 class ResetPasswordIn(BaseModel):
-    token: str
-    new_password: str
+    token: str = Field(min_length=1, max_length=2048)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ChangePasswordIn(BaseModel):
-    old_password: str
-    new_password: str
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class MfaCodeIn(BaseModel):
@@ -95,13 +95,35 @@ class WebAuthnLoginVerifyIn(BaseModel):
     credential: WebAuthnCredentialIn
 
 
+# ---------- Admin settings ----------
+class AdminSettingsPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_email: Optional[EmailStr] = None
+    from_name: Optional[str] = Field(default=None, max_length=120)
+    sendgrid_sandbox: Optional[bool] = None
+    sendgrid_api_key: Optional[str] = Field(default=None, max_length=256)
+    clear_sendgrid_key: bool = False
+    vapid_public_key: Optional[str] = Field(default=None, max_length=256)
+    vapid_private_key: Optional[str] = Field(default=None, max_length=4096)
+    clear_vapid_private: bool = False
+    vapid_subject: Optional[str] = Field(default=None, max_length=256)
+    push_reminders_enabled: Optional[bool] = None
+    push_reminder_lead_minutes: Optional[int] = Field(default=None, ge=1, le=180)
+    business_tz: Optional[str] = Field(default=None, max_length=64)
+    passkeys_enabled: Optional[bool] = None
+
+
+class AdminTestEmailIn(BaseModel):
+    to: EmailStr
+
+
 # ---------- Employee / User ----------
 class EmployeeIn(BaseModel):
-    name: str
-    employee_code: str
+    name: str = Field(min_length=1, max_length=120)
+    employee_code: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
     email: EmailStr
-    department: str
-    phone: Optional[str] = ""
+    department: str = Field(min_length=1, max_length=120)
+    phone: Optional[str] = Field(default="", max_length=32)
 
 
 class EmployeeOut(BaseModel):
@@ -119,9 +141,9 @@ class EmployeeOut(BaseModel):
 
 
 class EmployeePatch(BaseModel):
-    name: Optional[str] = None
-    department: Optional[str] = None
-    phone: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    department: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=32)
     status: Optional[Literal["active", "inactive"]] = None
 
 

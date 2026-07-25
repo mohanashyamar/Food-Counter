@@ -1,28 +1,40 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import client from "../lib/api";
 import { UtensilsCrossed, LogIn, ShieldCheck, Fingerprint } from "lucide-react";
 import { getPasskeyHintEmail, isWebAuthnSupported } from "../lib/webauthn";
+import { forgotPasswordSchema, loginSchema, mfaCodeSchema } from "../lib/schemas/auth";
 
 export default function LoginPage() {
   const { login, loginWithPasskey, verifyMfa } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
-  const [email, setEmail] = useState(() => getPasskeyHintEmail() || "");
-  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState("");
   const [mfaPending, setMfaPending] = useState(false);
-  const [mfaCode, setMfaCode] = useState("");
   const [passkeysEnabled, setPasskeysEnabled] = useState(false);
   const showPasskey = passkeysEnabled && isWebAuthnSupported() && Boolean(getPasskeyHintEmail());
+
+  const loginForm = useForm({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: getPasskeyHintEmail() || "", password: "" },
+  });
+  const mfaForm = useForm({
+    resolver: zodResolver(mfaCodeSchema),
+    defaultValues: { code: "" },
+  });
+  const forgotForm = useForm({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { email: "" },
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -36,52 +48,54 @@ export default function LoginPage() {
     return () => { cancelled = true; };
   }, []);
 
-  const goHome = (data) => {
+  const goHome = (data, emailHint) => {
     if (data.must_complete_setup) {
       nav("/setup", { replace: true });
       return;
     }
     if (data.must_reset_password) {
-      nav("/first-login", { state: { email: email.trim().toLowerCase() } });
+      nav("/first-login", { state: { email: (emailHint || "").trim().toLowerCase() } });
       return;
     }
     const roleHome = data.role === "admin" ? "/admin" : data.role === "counter" ? "/counter" : "/me/today";
     const fromPath = typeof loc.state?.from === "string" ? loc.state.from.split("?")[0] : "";
     const allowedHomes = new Set([
-      "/admin", "/counter", "/collect",
+      "/admin", "/admin/settings", "/counter", "/collect",
       "/me/today", "/me/upcoming", "/me/scan", "/me/history", "/me/security",
     ]);
     nav(allowedHomes.has(fromPath) ? fromPath : roleHome, { replace: true });
   };
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const submitLogin = loginForm.handleSubmit(async (values) => {
     setLoading(true);
     try {
-      const data = await login(email.trim().toLowerCase(), password);
+      const email = values.email.trim().toLowerCase();
+      const data = await login(email, values.password);
       if (data.mfa_required) {
         setMfaPending(true);
         toast.message("Enter your authenticator code");
         return;
       }
       toast.success(`Welcome, ${data.name}`);
-      goHome(data);
+      goHome(data, email);
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Login failed");
-    } finally { setLoading(false); }
-  };
+    } finally {
+      setLoading(false);
+    }
+  });
 
   const submitPasskey = async () => {
-    const normalized = email.trim().toLowerCase();
+    const normalized = loginForm.getValues("email").trim().toLowerCase();
     if (!normalized.includes("@")) {
-      toast.error("Enter your email to sign in with a passkey");
+      loginForm.setError("email", { message: "Enter your email to sign in with a passkey" });
       return;
     }
     setLoading(true);
     try {
       const data = await loginWithPasskey(normalized);
       toast.success(`Welcome, ${data.name}`);
-      goHome(data);
+      goHome(data, normalized);
     } catch (err) {
       if (err?.name === "NotAllowedError") {
         toast.message("Passkey sign-in cancelled");
@@ -93,26 +107,29 @@ export default function LoginPage() {
     }
   };
 
-  const submitMfa = async (e) => {
-    e.preventDefault();
+  const submitMfa = mfaForm.handleSubmit(async (values) => {
     setLoading(true);
     try {
-      const data = await verifyMfa(mfaCode.trim());
+      const data = await verifyMfa(values.code.trim());
       toast.success(`Welcome, ${data.name}`);
-      goHome(data);
+      goHome(data, loginForm.getValues("email"));
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Invalid MFA code");
-    } finally { setLoading(false); }
-  };
+    } finally {
+      setLoading(false);
+    }
+  });
 
-  const sendForgot = async () => {
-    if (!forgotEmail.includes("@")) return toast.error("Enter a valid email");
+  const sendForgot = forgotForm.handleSubmit(async (values) => {
     try {
-      await client.post("/auth/forgot-password", { email: forgotEmail.trim().toLowerCase() });
+      await client.post("/auth/forgot-password", { email: values.email });
       toast.success("If the email exists, a reset link has been sent.");
       setForgotOpen(false);
-    } catch { toast.error("Failed to send reset email"); }
-  };
+      forgotForm.reset();
+    } catch {
+      toast.error("Failed to send reset email");
+    }
+  });
 
   return (
     <div className="min-h-dvh header-wash flex items-center justify-center px-4 py-10">
@@ -132,65 +149,121 @@ export default function LoginPage() {
         </CardHeader>
         <CardContent>
           {mfaPending ? (
-            <form onSubmit={submitMfa} className="space-y-4" data-testid="login-mfa-form">
-              <div className="space-y-1.5">
-                <Label htmlFor="mfa-code">Authenticator code</Label>
-                <Input
-                  id="mfa-code"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  required
-                  autoFocus
-                  value={mfaCode}
-                  onChange={(e) => setMfaCode(e.target.value)}
-                  data-testid="login-mfa-input"
-                  placeholder="123456"
-                  aria-label="Authenticator or recovery code"
+            <Form {...mfaForm}>
+              <form onSubmit={submitMfa} className="space-y-4" data-testid="login-mfa-form">
+                <FormField
+                  control={mfaForm.control}
+                  name="code"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Authenticator code</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          id="mfa-code"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={64}
+                          autoFocus
+                          data-testid="login-mfa-input"
+                          placeholder="123456"
+                          aria-label="Authenticator or recovery code"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
                 />
-              </div>
-              <Button type="submit" className="w-full" disabled={loading} data-testid="login-mfa-submit">
-                <ShieldCheck size={16} className="mr-2" /> {loading ? "Verifying..." : "Verify"}
-              </Button>
-            </form>
-          ) : (
-            <form onSubmit={submit} className="space-y-4" data-testid="login-form">
-              <div className="space-y-1.5">
-                <Label>Email or username</Label>
-                <Input type="text" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} data-testid="login-email-input" placeholder="you@company.com" autoComplete="username webauthn" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Password</Label>
-                <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} data-testid="login-password-input" placeholder="••••••••" autoComplete="current-password" />
-              </div>
-              <Button type="submit" className="w-full" disabled={loading} data-testid="login-submit-button">
-                <LogIn size={16} className="mr-2" /> {loading ? "Signing in..." : "Sign in"}
-              </Button>
-              {showPasskey && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={loading}
-                  onClick={submitPasskey}
-                  data-testid="login-passkey-button"
-                  aria-label="Sign in with fingerprint or Face ID"
-                >
-                  <Fingerprint size={16} className="mr-2" /> Sign in with passkey
+                <Button type="submit" className="w-full" disabled={loading} data-testid="login-mfa-submit">
+                  <ShieldCheck size={16} className="mr-2" /> {loading ? "Verifying..." : "Verify"}
                 </Button>
-              )}
-              <div className="text-center text-xs">
-                <button type="button" onClick={() => setForgotOpen((v) => !v)} className="text-muted-foreground hover:text-primary" data-testid="forgot-toggle">Forgot password?</button>
-              </div>
-              {forgotOpen && (
-                <div className="space-y-2 border-t pt-3">
-                  <Label>Reset by email</Label>
-                  <div className="flex gap-2">
-                    <Input type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} placeholder="you@company.com" data-testid="forgot-email-input" />
-                    <Button type="button" onClick={sendForgot} variant="outline" data-testid="forgot-send-button">Send</Button>
-                  </div>
+              </form>
+            </Form>
+          ) : (
+            <Form {...loginForm}>
+              <form onSubmit={submitLogin} className="space-y-4" data-testid="login-form">
+                <FormField
+                  control={loginForm.control}
+                  name="email"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Email or username</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          type="text"
+                          autoFocus
+                          data-testid="login-email-input"
+                          placeholder="you@company.com"
+                          autoComplete="username webauthn"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={loginForm.control}
+                  name="password"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Password</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          type="password"
+                          data-testid="login-password-input"
+                          placeholder="••••••••"
+                          autoComplete="current-password"
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <Button type="submit" className="w-full" disabled={loading} data-testid="login-submit-button">
+                  <LogIn size={16} className="mr-2" /> {loading ? "Signing in..." : "Sign in"}
+                </Button>
+                {showPasskey && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    disabled={loading}
+                    onClick={submitPasskey}
+                    data-testid="login-passkey-button"
+                    aria-label="Sign in with fingerprint or Face ID"
+                  >
+                    <Fingerprint size={16} className="mr-2" /> Sign in with passkey
+                  </Button>
+                )}
+                <div className="text-center text-xs">
+                  <button type="button" onClick={() => setForgotOpen((v) => !v)} className="text-muted-foreground hover:text-primary" data-testid="forgot-toggle">Forgot password?</button>
                 </div>
-              )}
-            </form>
+                {forgotOpen && (
+                  <Form {...forgotForm}>
+                    <div className="space-y-2 border-t pt-3">
+                      <FormField
+                        control={forgotForm.control}
+                        name="email"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Reset by email</FormLabel>
+                            <div className="flex gap-2">
+                              <FormControl>
+                                <Input {...field} type="email" placeholder="you@company.com" data-testid="forgot-email-input" />
+                              </FormControl>
+                              <Button type="button" onClick={sendForgot} variant="outline" data-testid="forgot-send-button">Send</Button>
+                            </div>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </Form>
+                )}
+              </form>
+            </Form>
           )}
 
           {process.env.REACT_APP_SHOW_DEMO_CREDENTIALS === "true" && !mfaPending && (

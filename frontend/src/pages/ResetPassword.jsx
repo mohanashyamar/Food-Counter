@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Label } from "../components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
-import { passwordLooksValid } from "../lib/password";
+import { resetPasswordSchema } from "../lib/schemas/auth";
 
 export default function ResetPasswordPage() {
   const [sp] = useSearchParams();
   const [token, setToken] = useState(sp.get("token") || "");
-  const [pw, setPw] = useState("");
-  const [c, setC] = useState("");
   const [loading, setLoading] = useState(false);
   const { resetPassword } = useAuth();
   const nav = useNavigate();
+  const form = useForm({
+    resolver: zodResolver(resetPasswordSchema),
+    defaultValues: { new_password: "", confirm: "" },
+  });
 
   useEffect(() => {
     const t = sp.get("token") || "";
@@ -25,33 +29,44 @@ export default function ResetPasswordPage() {
     }
   }, [sp]);
 
-  const submit = async (e) => {
-    e.preventDefault();
-    if (!passwordLooksValid(pw)) {
-      return toast.error("Password must be at least 8 characters and include letters and numbers");
-    }
-    if (pw !== c) return toast.error("Passwords do not match");
+  const submit = form.handleSubmit(async (values) => {
     setLoading(true);
     try {
-      const data = await resetPassword(token, pw);
+      const data = await resetPassword(token, values.new_password);
       toast.success("Password updated");
       const home = data.role === "admin" ? "/admin" : data.role === "counter" ? "/counter" : "/me/today";
       nav(home, { replace: true });
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Reset failed");
-    } finally { setLoading(false); }
-  };
+    } finally {
+      setLoading(false);
+    }
+  });
 
   return (
     <div className="min-h-dvh header-wash flex items-center justify-center px-4 py-10">
       <Card className="w-full max-w-md">
         <CardHeader><CardTitle>Reset password</CardTitle></CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="space-y-4">
-            <div className="space-y-1.5"><Label>New password</Label><Input type="password" required value={pw} onChange={(e) => setPw(e.target.value)} /></div>
-            <div className="space-y-1.5"><Label>Confirm</Label><Input type="password" required value={c} onChange={(e) => setC(e.target.value)} /></div>
-            <Button className="w-full" disabled={loading || !token}>{loading ? "Saving..." : "Update password"}</Button>
-          </form>
+          <Form {...form}>
+            <form onSubmit={submit} className="space-y-4">
+              <FormField control={form.control} name="new_password" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>New password</FormLabel>
+                  <FormControl><Input {...field} type="password" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <FormField control={form.control} name="confirm" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Confirm</FormLabel>
+                  <FormControl><Input {...field} type="password" /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
+              <Button className="w-full" disabled={loading || !token}>{loading ? "Saving..." : "Update password"}</Button>
+            </form>
+          </Form>
         </CardContent>
       </Card>
     </div>

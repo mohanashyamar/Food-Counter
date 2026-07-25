@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import client from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
@@ -12,6 +12,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { format, parseISO } from "date-fns";
 import QRCode from "react-qr-code";
 import { fetchBusinessToday, isWeekendIso, parseIsoDateLocal } from "../lib/business-date";
+import { isDuplicateScan } from "../lib/scanDedup";
 import { PasskeyEnrollBanner } from "../components/PasskeyEnrollBanner";
 
 const MEALS = [
@@ -31,6 +32,7 @@ export default function CounterScan() {
   const [candidates, setCandidates] = useState([]);
   const [businessDate, setBusinessDate] = useState("");
   const [busyAction, setBusyAction] = useState(null);
+  const lastActionRef = useRef(null);
   const walkinsBlocked = businessDate ? isWeekendIso(businessDate) : false;
 
   useEffect(() => {
@@ -65,6 +67,10 @@ export default function CounterScan() {
 
   const doWalkin = async () => {
     if (!result?.employee || busyAction || !businessDate) return;
+    const token = `walkin:${result.employee.id}:${meal}:${businessDate}`;
+    const now = Date.now();
+    if (isDuplicateScan(lastActionRef.current, token, now)) return;
+    lastActionRef.current = { token, ts: now };
     setBusyAction("walkin");
     try {
       const { data } = await client.post("/counter/walkin", { employee_id: result.employee.id, meal, date: businessDate });
@@ -88,6 +94,10 @@ export default function CounterScan() {
 
   const manualCheckIn = async (emp) => {
     if (busyAction) return;
+    const token = `manual:${emp.id}:${meal}`;
+    const now = Date.now();
+    if (isDuplicateScan(lastActionRef.current, token, now)) return;
+    lastActionRef.current = { token, ts: now };
     setBusyAction(emp.id);
     try {
       const { data } = await client.post("/counter/manual", { employee_id: emp.id, meal });
