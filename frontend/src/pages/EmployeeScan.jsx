@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Html5Qrcode } from "html5-qrcode";
+import { Html5Qrcode, Html5QrcodeScannerState } from "html5-qrcode";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
@@ -28,16 +28,40 @@ const resolveCollectPath = (raw) => {
   return null;
 };
 
+/** Safely stop an Html5Qrcode instance regardless of its current internal state.
+ *  html5-qrcode throws SYNCHRONOUSLY when stop() is called while not running/paused,
+ *  which bypasses `.catch()`. This helper swallows both sync and async failures. */
+const safeStopScanner = async (scanner) => {
+  if (!scanner) return;
+  try {
+    const state = typeof scanner.getState === "function" ? scanner.getState() : null;
+    const runningStates = new Set([
+      Html5QrcodeScannerState?.SCANNING,
+      Html5QrcodeScannerState?.PAUSED,
+    ]);
+    if (state != null && !runningStates.has(state)) return;
+    await scanner.stop();
+  } catch {
+    /* scanner already stopped or not started */
+  }
+  try {
+    scanner.clear();
+  } catch {
+    /* ignore */
+  }
+};
+
 export default function EmployeeScan() {
   const navigate = useNavigate();
   const scannerRef = useRef(null);
+  const runningRef = useRef(false);
   const handledRef = useRef(false);
   const [isStarting, setIsStarting] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    const scanner = new Html5Qrcode(SCANNER_ELEMENT_ID);
+    const scanner = new Html5Qrcode(SCANNER_ELEMENT_ID, /* verbose */ false);
     scannerRef.current = scanner;
 
     const handleDecoded = async (decodedText) => {
@@ -48,11 +72,8 @@ export default function EmployeeScan() {
         return;
       }
       handledRef.current = true;
-      try {
-        await scanner.stop();
-      } catch {
-        /* already stopped */
-      }
+      await safeStopScanner(scanner);
+      runningRef.current = false;
       toast.success("Counter QR recognized");
       navigate(path, { replace: true });
     };
@@ -67,8 +88,10 @@ export default function EmployeeScan() {
           handleDecoded,
           () => {}
         );
+        runningRef.current = true;
         if (cancelled) {
-          await scanner.stop().catch(() => {});
+          await safeStopScanner(scanner);
+          runningRef.current = false;
         }
       } catch (err) {
         if (!cancelled) {
@@ -85,9 +108,10 @@ export default function EmployeeScan() {
       cancelled = true;
       const active = scannerRef.current;
       scannerRef.current = null;
-      if (active) {
-        active.stop().then(() => active.clear()).catch(() => {});
-      }
+      // Fire-and-forget; safeStopScanner never throws.
+      safeStopScanner(active).finally(() => {
+        runningRef.current = false;
+      });
     };
   }, [navigate]);
 
