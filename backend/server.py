@@ -34,16 +34,17 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from bootstrap_admin import ensure_provisional_admin
 from cookie_auth import (UNSAFE_METHODS, clear_session_cookies, csrf_header_matches,
                          new_csrf_token, read_session_id, set_session_cookies)
 from email_service import send_reset_email, send_temp_password_email
 import mfa_service
 from models import (AttendanceCutoffUpdate, AttendanceDayStatus,
                     BulkAttendanceIn, ChangePasswordIn, CheckInResult,
-                    EmployeeIn, EmployeePatch, FirstLoginIn, ForgotPasswordIn,
-                    HolidayIn, LoginIn, ManualCheckInIn, MealTypeOut, MfaCodeIn,
-                    PushSubscriptionIn, ResetPasswordIn, SelfCollectIn,
-                    TokenOut, WalkInIn, WebAuthnLoginOptionsIn,
+                    CompleteSetupIn, EmployeeIn, EmployeePatch, FirstLoginIn,
+                    ForgotPasswordIn, HolidayIn, LoginIn, ManualCheckInIn,
+                    MealTypeOut, MfaCodeIn, PushSubscriptionIn, ResetPasswordIn,
+                    SelfCollectIn, TokenOut, WalkInIn, WebAuthnLoginOptionsIn,
                     WebAuthnLoginVerifyIn, WebAuthnRegisterVerifyIn)
 from mongo_client import create_mongo_client, get_db_name
 from production_config import assert_production_config
@@ -270,18 +271,22 @@ async def _establish_session(response: Response, user: dict, *, mfa_verified: bo
         user.get("role") == "admin"
         and bool(user.get("mfa_enabled"))
         and not mfa_verified
+        and not user.get("must_complete_setup")
     )
     return TokenOut(
         role=user["role"],
         name=user["name"],
         id=user["id"],
-        must_reset_password=not user.get("password_set", False),
+        must_reset_password=not user.get("password_set", False) and not user.get("must_complete_setup"),
+        must_complete_setup=bool(user.get("must_complete_setup")),
         mfa_required=mfa_required,
     )
 
 
 def require_roles(*roles: str):
     async def _dep(user=Depends(current_user)):
+        if user.get("must_complete_setup"):
+            raise HTTPException(403, "Complete first-time setup first")
         if user.get("role") not in roles:
             raise HTTPException(403, f"Requires role: {' or '.join(roles)}")
         if user.get("role") == "admin" and user.get("mfa_enabled") and not user.get("_mfa_verified"):
@@ -293,6 +298,8 @@ def require_roles(*roles: str):
 def require_roles_pre_mfa(*roles: str):
     """Role gate that allows MFA challenge endpoints before mfa_verified."""
     async def _dep(user=Depends(current_user)):
+        if user.get("must_complete_setup"):
+            raise HTTPException(403, "Complete first-time setup first")
         if user.get("role") not in roles:
             raise HTTPException(403, f"Requires role: {' or '.join(roles)}")
         return user
@@ -330,6 +337,11 @@ async def _startup():
     await reminders_sent_col.create_index("sent_at", expireAfterSeconds=60 * 60 * 24 * 7)
     await _get_meal_config()
     await _seed_demo()
+    await ensure_provisional_admin(
+        users_col,
+        now_iso=lambda: _iso(_now()),
+        sessions_col=sessions_col,
+    )
     if PUSH_REMINDERS_ENABLED and push_configured():
         scheduler.add_job(
             _send_cutoff_reminders, "interval", minutes=5,
@@ -424,7 +436,7 @@ async def _seed_demo():
 # ---------------- Auth endpoints ----------------
 @api.post("/auth/login", response_model=TokenOut, dependencies=[Depends(rate_limit("login"))])
 async def login(body: LoginIn, response: Response):
-    u = await users_col.find_one({"email": body.email.lower()})
+    u = await users_col.find_one({"email": body.email.strip().lower()})
     if not u:
         raise HTTPException(401, "Invalid credentials")
     if u.get("status") == "inactive":
@@ -433,8 +445,43 @@ async def login(body: LoginIn, response: Response):
     if not (hashed and verify_password(body.password, hashed)):
         raise HTTPException(401, "Invalid credentials")
     # Admin with MFA enabled gets a session that still requires MFA challenge.
-    mfa_ok = not (u.get("role") == "admin" and u.get("mfa_enabled"))
+    mfa_ok = not (u.get("role") == "admin" and u.get("mfa_enabled") and not u.get("must_complete_setup"))
     return await _establish_session(response, u, mfa_verified=mfa_ok)
+
+
+@api.post("/auth/complete-setup", response_model=TokenOut, dependencies=[Depends(require_csrf)])
+async def complete_setup(body: CompleteSetupIn, response: Response, user=Depends(current_user)):
+    """Finish provisional admin bootstrap: set real email + password (atomic)."""
+    if not user.get("must_complete_setup"):
+        raise HTTPException(400, "First-time setup is not required for this account")
+    email = str(body.email).strip().lower()
+    if email == "admin":
+        raise HTTPException(400, "Choose a real email address")
+    existing = await users_col.find_one({"email": email, "id": {"$ne": user["id"]}})
+    if existing:
+        raise HTTPException(400, "Email already exists")
+    _validate_password(body.new_password)
+    name = (body.name or "").strip() or user.get("name") or "Site Admin"
+    updated = await users_col.find_one_and_update(
+        {"id": user["id"], "must_complete_setup": True},
+        {
+            "$set": {
+                "email": email,
+                "name": name,
+                "password_hash": hash_password(body.new_password),
+                "password_set": True,
+                "must_complete_setup": False,
+                "temp_password": None,
+            },
+            "$inc": {"token_version": 1},
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        raise HTTPException(409, "Setup was reset — sign in with admin / admin and try again")
+    await session_service.revoke_all_user_sessions(user["id"])
+    await _audit("complete_setup", updated["id"], f"email:{email}")
+    return await _establish_session(response, updated, mfa_verified=True)
 
 
 @api.post("/auth/first-login", response_model=TokenOut, dependencies=[Depends(rate_limit("first-login"))])

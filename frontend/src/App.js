@@ -8,6 +8,7 @@ import "./App.css";
 
 import LoginPage from "./pages/Login";
 import FirstLoginPage from "./pages/FirstLogin";
+import CompleteSetupPage from "./pages/CompleteSetup";
 import ResetPasswordPage from "./pages/ResetPassword";
 import EmployeeToday from "./pages/EmployeeToday";
 import EmployeeUpcoming from "./pages/EmployeeUpcoming";
@@ -31,6 +32,7 @@ function HomeRedirect() {
     return <div className="min-h-dvh grid place-items-center text-sm text-muted-foreground">Loading…</div>;
   }
   if (!user) return <Navigate to="/login" replace />;
+  if (user.must_complete_setup) return <Navigate to="/setup" replace />;
   if (user.must_reset_password) return <Navigate to="/first-login" replace />;
   if (user.mfa_required) return <Navigate to="/login" replace />;
   const home = user.role === "admin" ? "/admin" : user.role === "counter" ? "/counter" : "/me/today";
@@ -47,6 +49,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/setup" element={<CompleteSetupPage />} />
           <Route path="/first-login" element={<FirstLoginPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
 

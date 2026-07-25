@@ -23,6 +23,7 @@ export function AuthProvider({ children }) {
       name: data.name,
       role: data.role,
       must_reset_password: data.must_reset_password,
+      must_complete_setup: Boolean(data.must_complete_setup),
       mfa_required: Boolean(data.mfa_required),
       email: email || null,
     };
@@ -36,6 +37,20 @@ export function AuthProvider({ children }) {
       const { data } = await client.post("/auth/login", { email, password });
       return applyAuthPayload(data, email);
     } finally { setLoading(false); }
+  }, [applyAuthPayload]);
+
+  const completeSetup = useCallback(async ({ email, new_password, name }) => {
+    setLoading(true);
+    try {
+      const { data } = await client.post("/auth/complete-setup", {
+        email,
+        new_password,
+        name: name || undefined,
+      });
+      return applyAuthPayload(data, email);
+    } finally {
+      setLoading(false);
+    }
   }, [applyAuthPayload]);
 
   const loginWithPasskey = useCallback(async (email) => {
@@ -114,8 +129,9 @@ export function AuthProvider({ children }) {
           id: data.id,
           name: data.name,
           role: data.role,
-          must_reset_password: !data.password_set,
-          mfa_required: Boolean(data.mfa_enabled && !data._mfa_verified),
+          must_reset_password: !data.password_set && !data.must_complete_setup,
+          must_complete_setup: Boolean(data.must_complete_setup),
+          mfa_required: Boolean(data.mfa_enabled && !data._mfa_verified && !data.must_complete_setup),
           email: data.email,
         });
       } catch {
@@ -143,6 +159,7 @@ export function AuthProvider({ children }) {
       revokePasskey,
       firstLogin,
       resetPassword,
+      completeSetup,
       logout,
       verifyMfa,
       persistUser,

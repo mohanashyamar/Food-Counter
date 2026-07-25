@@ -37,6 +37,10 @@ export default function LoginPage() {
   }, []);
 
   const goHome = (data) => {
+    if (data.must_complete_setup) {
+      nav("/setup", { replace: true });
+      return;
+    }
     if (data.must_reset_password) {
       nav("/first-login", { state: { email: email.trim().toLowerCase() } });
       return;
@@ -151,8 +155,8 @@ export default function LoginPage() {
           ) : (
             <form onSubmit={submit} className="space-y-4" data-testid="login-form">
               <div className="space-y-1.5">
-                <Label>Email</Label>
-                <Input type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} data-testid="login-email-input" placeholder="you@company.com" autoComplete="username webauthn" />
+                <Label>Email or username</Label>
+                <Input type="text" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} data-testid="login-email-input" placeholder="you@company.com" autoComplete="username webauthn" />
               </div>
               <div className="space-y-1.5">
                 <Label>Password</Label>

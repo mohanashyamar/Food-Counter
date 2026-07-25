@@ -19,7 +19,8 @@ MealKey = Literal["breakfast", "lunch", "snacks"]
 
 # ---------- Auth / User ----------
 class LoginIn(BaseModel):
-    email: EmailStr
+    """Login identifier is usually an email; provisional bootstrap uses ``admin``."""
+    email: str = Field(min_length=1, max_length=254)
     password: str
 
 
@@ -27,12 +28,20 @@ class TokenOut(BaseModel):
     """Auth success payload. Session is established via httpOnly cookie; no JS token."""
     role: Role
     must_reset_password: bool = False
+    must_complete_setup: bool = False
     name: str
     id: str
     mfa_required: bool = False
     # Deprecated: kept empty for older clients; do not put session secrets here.
     access_token: str = ""
     token_type: str = "session"
+
+
+class CompleteSetupIn(BaseModel):
+    """Replace provisional admin credentials with a real email + password."""
+    email: EmailStr
+    new_password: str = Field(min_length=8, max_length=128)
+    name: Optional[str] = Field(default=None, max_length=120)
 
 
 class FirstLoginIn(BaseModel):
