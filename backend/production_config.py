@@ -5,6 +5,8 @@ import os
 from typing import List
 from urllib.parse import urlparse
 
+from secrets_provider import get_secret
+
 
 def collect_production_config_errors() -> List[str]:
     """Return human-readable config problems; empty when not production or OK."""
@@ -36,14 +38,20 @@ def collect_production_config_errors() -> List[str]:
         errors.append("SEED_DEMO_DATA must be false in production")
     if os.environ.get("ALLOW_INSECURE_SECRETS", "").lower() == "true":
         errors.append("ALLOW_INSECURE_SECRETS must not be true in production")
-    jwt_secret = (os.environ.get("JWT_SECRET") or "").strip()
-    mfa_fernet = (os.environ.get("MFA_FERNET_KEY") or "").strip()
+    jwt_secret = (get_secret("JWT_SECRET") or "").strip()
+    mfa_fernet = (get_secret("MFA_FERNET_KEY") or "").strip()
     if not jwt_secret or len(jwt_secret) < 16:
         errors.append("JWT_SECRET must be set to a strong secret (16+ chars)")
     if not mfa_fernet or len(mfa_fernet) < 16:
         errors.append(
             "MFA_FERNET_KEY must be set to a strong secret (16+ chars), "
             "independent of JWT_SECRET"
+        )
+    allow_shared = os.environ.get("ALLOW_SHARED_MFA_FERNET_KEY", "").lower() == "true"
+    if jwt_secret and mfa_fernet and jwt_secret == mfa_fernet and not allow_shared:
+        errors.append(
+            "MFA_FERNET_KEY must differ from JWT_SECRET "
+            "(set ALLOW_SHARED_MFA_FERNET_KEY=true only during temporary migration)"
         )
     if os.environ.get("WEBAUTHN_ENABLED", "false").lower() in {"1", "true", "yes", "on"}:
         origin = (os.environ.get("WEBAUTHN_ORIGIN") or "").strip()

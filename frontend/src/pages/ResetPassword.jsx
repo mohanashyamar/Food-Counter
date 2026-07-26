@@ -9,6 +9,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import { resetPasswordSchema } from "../lib/schemas/auth";
+import { resolvePostAuthPath } from "../lib/roleHome";
 
 export default function ResetPasswordPage() {
   const [sp] = useSearchParams();
@@ -34,8 +35,8 @@ export default function ResetPasswordPage() {
     try {
       const data = await resetPassword(token, values.new_password);
       toast.success("Password updated");
-      const home = data.role === "admin" ? "/admin" : data.role === "counter" ? "/counter" : "/me/today";
-      nav(home, { replace: true });
+      const path = resolvePostAuthPath(data);
+      nav(path || "/login", { replace: true });
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Reset failed");
     } finally {

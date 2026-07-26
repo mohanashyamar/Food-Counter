@@ -1,0 +1,30 @@
+services:
+  frontend:
+    ports: !reset []
+    environment:
+      PORT: 3010
+      CA_PORT: !reset null
+    volumes: !reset []
+    command: ["node", "gateway.js"]
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: meal-register-caddy
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEMO_HOSTNAME: ${DEMO_HOSTNAME:?Set DEMO_HOSTNAME in .env.app (e.g. 34.12.34.56.nip.io)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - meal-register
+
+volumes:
+  caddy_data:
+  caddy_config:

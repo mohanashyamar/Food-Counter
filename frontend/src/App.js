@@ -4,12 +4,14 @@ import { AuthProvider, useAuth } from "./lib/auth";
 import { RoleGate } from "./components/RoleGate";
 import { AppShell } from "./components/AppShell";
 import { Toaster } from "./components/ui/sonner";
+import { ServiceWorkerUpdateToast } from "./components/ServiceWorkerUpdateToast";
 import "./App.css";
 
 import LoginPage from "./pages/Login";
 import FirstLoginPage from "./pages/FirstLogin";
 import CompleteSetupPage from "./pages/CompleteSetup";
 import ResetPasswordPage from "./pages/ResetPassword";
+import ResetMfaPage from "./pages/ResetMfa";
 
 const EmployeeToday = lazy(() => import("./pages/EmployeeToday"));
 const EmployeeUpcoming = lazy(() => import("./pages/EmployeeUpcoming"));
@@ -44,7 +46,7 @@ function HomeRedirect() {
   if (!user) return <Navigate to="/login" replace />;
   if (user.must_complete_setup) return <Navigate to="/setup" replace />;
   if (user.must_reset_password) return <Navigate to="/first-login" replace />;
-  if (user.mfa_required) return <Navigate to="/login" replace />;
+  if (user.mfa_required || user.mfa_enrollment_required) return <Navigate to="/login" replace />;
   const home = user.role === "admin" ? "/admin" : user.role === "counter" ? "/counter" : "/me/today";
   return <Navigate to={home} replace />;
 }
@@ -89,12 +91,14 @@ export default function App() {
     <AuthProvider>
       <BrowserRouter>
         <Toaster richColors position="top-center" />
+        <ServiceWorkerUpdateToast />
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/setup" element={<CompleteSetupPage />} />
           <Route path="/first-login" element={<FirstLoginPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/reset-mfa" element={<ResetMfaPage />} />
 
           <Route path="/me/today" element={<RoleGate roles={["employee", "admin", "counter"]}><Shell><LazyRoute><EmployeeToday /></LazyRoute></Shell></RoleGate>} />
           <Route path="/me/upcoming" element={<RoleGate roles={["employee", "admin", "counter"]}><Shell><LazyRoute><EmployeeUpcoming /></LazyRoute></Shell></RoleGate>} />

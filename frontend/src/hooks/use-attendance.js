@@ -55,27 +55,27 @@ export function useMeHistory(options = {}) {
 }
 
 /**
- * Toggle attendance for a date; patches range cache and today cache.
+ * Set attendance for a date to coming in (declareIn=true) or not coming (false).
  */
 export function useToggleAttendance() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ date, currentlyIn }) => {
-      if (currentlyIn) {
-        await client.delete(`/attendance/${date}`);
-        return { date, status: "out" };
+    mutationFn: async ({ date, declareIn }) => {
+      if (declareIn) {
+        const { data } = await client.post(`/attendance/${date}`);
+        return data || { date, status: "in" };
       }
-      await client.post(`/attendance/${date}`);
-      return { date, status: "in" };
+      const { data } = await client.delete(`/attendance/${date}`);
+      return data || { date, status: "out" };
     },
-    onMutate: async ({ date, currentlyIn }) => {
+    onMutate: async ({ date, declareIn }) => {
       await queryClient.cancelQueries({ queryKey: ["attendance-range"] });
       await queryClient.cancelQueries({ queryKey: attendanceDayKey(date) });
       await queryClient.cancelQueries({ queryKey: attendanceDayKey("today") });
       const previousRanges = queryClient.getQueriesData({ queryKey: ["attendance-range"] });
       const previousDay = queryClient.getQueryData(attendanceDayKey(date));
       const previousToday = queryClient.getQueryData(attendanceDayKey("today"));
-      const nextStatus = currentlyIn ? "out" : "in";
+      const nextStatus = declareIn ? "in" : "out";
       queryClient.setQueriesData({ queryKey: ["attendance-range"] }, (old) => {
         if (!Array.isArray(old)) return old;
         return old.map((d) => (d.date === date ? { ...d, status: nextStatus } : d));
@@ -100,6 +100,67 @@ export function useToggleAttendance() {
         queryClient.invalidateQueries({ queryKey: attendanceDayKey(vars.date) });
         queryClient.invalidateQueries({ queryKey: attendanceDayKey("today") });
       }
+    },
+  });
+}
+
+export const LATE_ARRIVAL_TODAY_KEY = ["late-arrival-request", "today"];
+export const lateArrivalAdminKey = (date, status = "pending") => ["admin-late-arrival", date, status];
+
+export function useLateArrivalToday(options = {}) {
+  return useQuery({
+    queryKey: LATE_ARRIVAL_TODAY_KEY,
+    queryFn: async () => {
+      const { data } = await client.get("/attendance/late-arrival-request/today");
+      return data || null;
+    },
+    ...options,
+  });
+}
+
+export function useRequestLateArrival() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ reason = "" } = {}) => {
+      const { data } = await client.post("/attendance/late-arrival-request", { reason });
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: LATE_ARRIVAL_TODAY_KEY });
+      queryClient.invalidateQueries({ queryKey: attendanceDayKey("today") });
+    },
+  });
+}
+
+export function useAdminLateArrivalRequests(date, status = "pending", options = {}) {
+  return useQuery({
+    queryKey: lateArrivalAdminKey(date, status),
+    queryFn: async () => {
+      const { data } = await client.get("/admin/late-arrival-requests", {
+        params: { date, status },
+      });
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: Boolean(date),
+    ...options,
+  });
+}
+
+export function useDecideLateArrival() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, decision, note = "" }) => {
+      const { data } = await client.post(`/admin/late-arrival-requests/${id}/decide`, {
+        decision,
+        note,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-late-arrival"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-counts"] });
+      queryClient.invalidateQueries({ queryKey: attendanceDayKey("today") });
+      queryClient.invalidateQueries({ queryKey: LATE_ARRIVAL_TODAY_KEY });
     },
   });
 }

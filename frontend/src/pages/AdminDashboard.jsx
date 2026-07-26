@@ -5,11 +5,14 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
-import { Coffee, UtensilsCrossed, Cookie, Users, Building2, FileText, Sheet } from "lucide-react";
+import { Badge } from "../components/ui/badge";
+import { Coffee, UtensilsCrossed, Cookie, Users, Building2, FileText, Sheet, CheckCircle2, XCircle } from "lucide-react";
 import { format } from "date-fns";
+import { toast } from "sonner";
 import { fetchBusinessToday } from "../lib/business-date";
 import { PasskeyEnrollBanner } from "../components/PasskeyEnrollBanner";
 import { usePolledQuery } from "../hooks/use-polled-query";
+import { useAdminLateArrivalRequests, useDecideLateArrival } from "../hooks/use-attendance";
 
 const META = {
   breakfast: { icon: Coffee, tint: "meal-accent-breakfast", label: "Breakfast" },
@@ -20,6 +23,15 @@ const META = {
 export default function AdminDashboard() {
   const [date, setDate] = useState("");
   const [asOf, setAsOf] = useState(() => format(new Date(), "HH:mm"));
+  const decideLate = useDecideLateArrival();
+  const {
+    data: lateRequests = [],
+    isLoading: lateLoading,
+    isFetching: lateFetching,
+  } = useAdminLateArrivalRequests(date, "pending", {
+    refetchInterval: 8000,
+    refetchIntervalInBackground: false,
+  });
 
   useEffect(() => {
     fetchBusinessToday().then(setDate).catch(() => {});
@@ -48,8 +60,18 @@ export default function AdminDashboard() {
     a.click();
   };
 
+  const handleDecide = async (id, decision) => {
+    try {
+      await decideLate.mutateAsync({ id, decision });
+      toast.success(decision === "approve" ? "Marked Coming in" : "Request denied");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Decision failed");
+    }
+  };
+
   const heroCount = counts?.attendance_count ?? "–";
   const showSkeleton = isLoading && !counts;
+  const decidingId = decideLate.isPending ? decideLate.variables?.id : null;
 
   return (
     <div className="admin-surface admin-dense max-w-7xl mx-auto px-4 lg:px-8 py-6 lg:py-8" data-testid="admin-dashboard-page">
@@ -73,10 +95,75 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      <section className="mb-8" data-testid="admin-late-arrival-panel">
+        <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
+          <div>
+            <h2 className="font-semibold">Late arrivals</h2>
+            <p className="text-sm text-muted-foreground">
+              Pending Coming-in requests for kitchen headcount
+              {lateFetching ? " · refreshing…" : ""}
+            </p>
+          </div>
+          <Badge variant="outline">{lateRequests.length} pending</Badge>
+        </div>
+        {lateLoading && lateRequests.length === 0 ? (
+          <Skeleton className="h-16 w-full" />
+        ) : lateRequests.length === 0 ? (
+          <p className="text-sm text-muted-foreground border border-border p-3">No pending late arrival requests for this date.</p>
+        ) : (
+          <div className="admin-table-wrap">
+            <table className="w-full text-sm" data-testid="admin-late-arrival-table">
+              <thead>
+                <tr className="border-b border-border text-left text-label text-muted-foreground">
+                  <th className="py-2 pr-3 font-medium">Employee</th>
+                  <th className="py-2 pr-3 font-medium cq-optional">Reason</th>
+                  <th className="py-2 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lateRequests.map((row) => (
+                  <tr key={row.id} className="border-b border-border/70">
+                    <td className="py-3 pr-3">
+                      <div className="font-medium">{row.employee_name || "Employee"}</div>
+                      <div className="text-xs font-mono text-muted-foreground">{row.employee_code}</div>
+                    </td>
+                    <td className="py-3 pr-3 text-muted-foreground cq-optional">
+                      {row.reason || "—"}
+                    </td>
+                    <td className="py-3">
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          disabled={decidingId === row.id}
+                          onClick={() => handleDecide(row.id, "approve")}
+                          data-testid={`late-arrival-approve-${row.id}`}
+                        >
+                          <CheckCircle2 size={14} className="mr-1" />
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={decidingId === row.id}
+                          onClick={() => handleDecide(row.id, "deny")}
+                          data-testid={`late-arrival-deny-${row.id}`}
+                        >
+                          <XCircle size={14} className="mr-1" />
+                          Deny
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {showSkeleton ? (
         <div className="mb-6 flex flex-wrap items-end gap-8 border-b border-border pb-6" aria-busy="true">
           <Skeleton className="h-16 w-32" />
-          <Skeleton className="h-12 w-24" />
           <Skeleton className="h-12 w-24" />
           <Skeleton className="h-12 w-24" />
         </div>

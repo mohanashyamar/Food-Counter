@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import QRCode from "react-qr-code";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Card, CardContent, CardHeader } from "../components/ui/card";
@@ -10,20 +11,39 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import client from "../lib/api";
-import { LogIn, ShieldCheck, Fingerprint } from "lucide-react";
+import { LogIn, ShieldCheck, Fingerprint, Copy, Check } from "lucide-react";
 import { BrandMark } from "../components/BrandMark";
 import { getPasskeyHintEmail, isSecureWebAuthnContext, isWebAuthnSupported } from "../lib/webauthn";
 import { forgotPasswordSchema, loginSchema, mfaCodeSchema } from "../lib/schemas/auth";
 import { enterMotion } from "../lib/motion";
+import { resolvePostAuthPath, roleHome } from "../lib/roleHome";
+import { PwaInstallBanner } from "../components/PwaInstallBanner";
 
 export default function LoginPage() {
   const preferReduced = useReducedMotion();
-  const { login, loginWithPasskey, verifyMfa } = useAuth();
+  const {
+    user,
+    bootstrapped,
+    login,
+    loginWithPasskey,
+    verifyMfa,
+    beginMfaEnroll,
+    confirmMfaEnroll,
+    requestMfaResetEmail,
+  } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
+  const enrollStartedRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [mfaPending, setMfaPending] = useState(false);
+  const [enrollPending, setEnrollPending] = useState(false);
+  const [enrollSecret, setEnrollSecret] = useState("");
+  const [enrollOtpauth, setEnrollOtpauth] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState(null);
+  const [codesCopied, setCodesCopied] = useState(false);
+  const [recoverySaved, setRecoverySaved] = useState(false);
+  const [forgotMfaSending, setForgotMfaSending] = useState(false);
   const [passkeysEnabled, setPasskeysEnabled] = useState(false);
   const secureContext = isSecureWebAuthnContext();
   const showPasskey = passkeysEnabled && isWebAuthnSupported();
@@ -36,6 +56,10 @@ export default function LoginPage() {
     defaultValues: { email: getPasskeyHintEmail() || "", password: "" },
   });
   const mfaForm = useForm({
+    resolver: zodResolver(mfaCodeSchema),
+    defaultValues: { code: "" },
+  });
+  const enrollForm = useForm({
     resolver: zodResolver(mfaCodeSchema),
     defaultValues: { code: "" },
   });
@@ -56,22 +80,66 @@ export default function LoginPage() {
     return () => { cancelled = true; };
   }, []);
 
+  const startEnroll = useCallback(async () => {
+    if (enrollStartedRef.current) return;
+    enrollStartedRef.current = true;
+    setLoading(true);
+    try {
+      const data = await beginMfaEnroll();
+      setEnrollSecret(data.secret || "");
+      setEnrollOtpauth(data.otpauth_url || "");
+      setEnrollPending(true);
+      setMfaPending(false);
+      enrollForm.reset({ code: "" });
+      toast.message("Scan the QR code with your authenticator app");
+    } catch (err) {
+      enrollStartedRef.current = false;
+      toast.error(err?.response?.data?.detail || "Could not start MFA enrollment");
+    } finally {
+      setLoading(false);
+    }
+  }, [beginMfaEnroll, enrollForm.reset]);
+
+  useEffect(() => {
+    if (!bootstrapped || !user) return;
+    if (user.must_complete_setup || user.must_reset_password) return;
+    if (recoveryCodes) return;
+    if (user.mfa_enrollment_required && !enrollPending) {
+      startEnroll();
+      return;
+    }
+    if (user.mfa_required && !mfaPending && !enrollPending) {
+      setMfaPending(true);
+    }
+  }, [
+    bootstrapped,
+    user,
+    enrollPending,
+    mfaPending,
+    recoveryCodes,
+    startEnroll,
+  ]);
+
   const goHome = (data, emailHint) => {
-    if (data.must_complete_setup) {
-      nav("/setup", { replace: true });
-      return;
-    }
+    const path = resolvePostAuthPath(data, {
+      fromPath: typeof loc.state?.from === "string" ? loc.state.from : "",
+    });
     if (data.must_reset_password) {
-      nav("/first-login", { state: { email: (emailHint || "").trim().toLowerCase() } });
+      nav("/first-login", { state: { email: (emailHint || "").trim().toLowerCase() }, replace: true });
       return;
     }
-    const roleHome = data.role === "admin" ? "/admin" : data.role === "counter" ? "/counter" : "/me/today";
-    const fromPath = typeof loc.state?.from === "string" ? loc.state.from.split("?")[0] : "";
-    const allowedHomes = new Set([
-      "/admin", "/admin/settings", "/counter", "/collect",
-      "/me/today", "/me/upcoming", "/me/scan", "/me/history", "/me/security",
-    ]);
-    nav(allowedHomes.has(fromPath) ? fromPath : roleHome, { replace: true });
+    if (path === null) {
+      if (data.mfa_enrollment_required) {
+        startEnroll();
+        return;
+      }
+      if (data.mfa_required) {
+        setMfaPending(true);
+        toast.message("Enter your authenticator code");
+      }
+      return;
+    }
+    nav(path, { replace: true });
   };
 
   const submitLogin = loginForm.handleSubmit(async (values) => {
@@ -79,6 +147,18 @@ export default function LoginPage() {
     try {
       const email = values.email.trim().toLowerCase();
       const data = await login(email, values.password);
+      if (data.must_complete_setup) {
+        nav("/setup", { replace: true });
+        return;
+      }
+      if (data.must_reset_password) {
+        nav("/first-login", { state: { email }, replace: true });
+        return;
+      }
+      if (data.mfa_enrollment_required) {
+        await startEnroll();
+        return;
+      }
       if (data.mfa_required) {
         setMfaPending(true);
         toast.message("Enter your authenticator code");
@@ -106,6 +186,23 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const data = await loginWithPasskey(normalized);
+      if (data.must_complete_setup) {
+        nav("/setup", { replace: true });
+        return;
+      }
+      if (data.must_reset_password) {
+        nav("/first-login", { state: { email: normalized }, replace: true });
+        return;
+      }
+      if (data.mfa_enrollment_required) {
+        await startEnroll();
+        return;
+      }
+      if (data.mfa_required) {
+        setMfaPending(true);
+        toast.message("Enter your authenticator code");
+        return;
+      }
       toast.success(`Welcome, ${data.name}`);
       goHome(data, normalized);
     } catch (err) {
@@ -136,6 +233,58 @@ export default function LoginPage() {
     }
   });
 
+  const submitEnroll = enrollForm.handleSubmit(async (values) => {
+    setLoading(true);
+    try {
+      const data = await confirmMfaEnroll(values.code.trim());
+      setRecoveryCodes(Array.isArray(data.recovery_codes) ? data.recovery_codes : []);
+      setRecoverySaved(false);
+      setCodesCopied(false);
+      setEnrollPending(false);
+      toast.success("Authenticator MFA enabled");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Invalid MFA code");
+    } finally {
+      setLoading(false);
+    }
+  });
+
+  const handleCopyRecoveryCodes = async () => {
+    if (!recoveryCodes?.length) return;
+    try {
+      await navigator.clipboard.writeText(recoveryCodes.join("\n"));
+      setCodesCopied(true);
+      toast.success("Recovery codes copied");
+    } catch {
+      toast.error("Could not copy — save the codes manually");
+    }
+  };
+
+  const handleFinishRecovery = () => {
+    if (!recoverySaved) {
+      toast.error("Confirm you saved the recovery codes before continuing");
+      return;
+    }
+    nav(roleHome(user?.role || "admin"), { replace: true });
+  };
+
+  const handleForgotMfa = async () => {
+    const email = (user?.email || loginForm.getValues("email") || "").trim().toLowerCase();
+    if (!email.includes("@")) {
+      toast.error("Enter your admin email, then request an authenticator reset");
+      return;
+    }
+    setForgotMfaSending(true);
+    try {
+      await requestMfaResetEmail(email);
+      toast.success("If MFA is enabled for that admin, a reset link has been sent.");
+    } catch {
+      toast.error("Failed to send authenticator reset email");
+    } finally {
+      setForgotMfaSending(false);
+    }
+  };
+
   const sendForgot = forgotForm.handleSubmit(async (values) => {
     try {
       await client.post("/auth/forgot-password", { email: values.email });
@@ -147,23 +296,108 @@ export default function LoginPage() {
     }
   });
 
+  const subtitle = recoveryCodes
+    ? "Store these recovery codes somewhere safe. Each code works once if you lose your authenticator."
+    : enrollPending
+      ? "Scan the QR code, then enter the 6-digit code from your authenticator app."
+      : mfaPending
+        ? "Enter the 6-digit code from your authenticator app."
+        : "Sign in to register meals, scan at the counter, or manage the day.";
+
   return (
     <div className="min-h-dvh header-wash flex items-center justify-center px-4 py-10">
       <Card className="w-full max-w-md">
-        <CardHeader className="space-y-2">
-          <div className="flex items-center gap-3">
-            <BrandMark size={40} />
-            <h1 className="font-semibold tracking-tight">Meal Register</h1>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {mfaPending
-              ? "Enter the 6-digit code from your authenticator app."
-              : "Sign in to register meals, scan at the counter, or manage the day."}
-          </p>
+        <CardHeader className="space-y-3">
+          <BrandMark size={24} />
+          <h1 className="font-semibold tracking-tight">Meal Register</h1>
+          <p className="text-sm text-muted-foreground">{subtitle}</p>
         </CardHeader>
         <CardContent>
           <AnimatePresence mode="wait">
-            {mfaPending ? (
+            {recoveryCodes ? (
+              <motion.div key="recovery" {...panelMotion} className="space-y-4" data-testid="login-mfa-recovery">
+                <ul className="grid grid-cols-2 gap-2 font-mono text-sm">
+                  {recoveryCodes.map((code) => (
+                    <li key={code} className="rounded-md border bg-muted/40 px-2 py-1.5 text-center">
+                      {code}
+                    </li>
+                  ))}
+                </ul>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={handleCopyRecoveryCodes}
+                  data-testid="login-mfa-copy-recovery"
+                  aria-label="Copy recovery codes"
+                >
+                  {codesCopied ? <Check size={16} className="mr-2" /> : <Copy size={16} className="mr-2" />}
+                  {codesCopied ? "Copied" : "Copy codes"}
+                </Button>
+                <label className="flex items-start gap-2 text-sm text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={recoverySaved}
+                    onChange={(e) => setRecoverySaved(e.target.checked)}
+                    data-testid="login-mfa-recovery-ack"
+                  />
+                  <span>I saved these recovery codes somewhere safe</span>
+                </label>
+                <Button
+                  type="button"
+                  className="w-full"
+                  onClick={handleFinishRecovery}
+                  disabled={!recoverySaved}
+                  data-testid="login-mfa-finish"
+                >
+                  Continue to admin
+                </Button>
+              </motion.div>
+            ) : enrollPending ? (
+              <motion.div key="enroll" {...panelMotion} className="space-y-4" data-testid="login-mfa-enroll">
+                {enrollOtpauth ? (
+                  <div className="flex justify-center rounded-md border bg-white p-4">
+                    <QRCode value={enrollOtpauth} size={180} level="M" aria-label="MFA enrollment QR code" />
+                  </div>
+                ) : null}
+                {enrollSecret ? (
+                  <p className="break-all text-center font-mono text-xs text-muted-foreground" data-testid="login-mfa-secret">
+                    Manual key: {enrollSecret}
+                  </p>
+                ) : null}
+                <Form {...enrollForm}>
+                  <form onSubmit={submitEnroll} className="space-y-4">
+                    <FormField
+                      control={enrollForm.control}
+                      name="code"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Authenticator code</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              id="mfa-enroll-code"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              maxLength={64}
+                              autoFocus
+                              data-testid="login-mfa-enroll-input"
+                              placeholder="123456"
+                              aria-label="Authenticator code to confirm MFA enrollment"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <Button type="submit" className="w-full" disabled={loading} data-testid="login-mfa-enroll-submit">
+                      <ShieldCheck size={16} className="mr-2" /> {loading ? "Confirming..." : "Enable MFA"}
+                    </Button>
+                  </form>
+                </Form>
+              </motion.div>
+            ) : mfaPending ? (
               <motion.div key="mfa" {...panelMotion}>
                 <Form {...mfaForm}>
                   <form onSubmit={submitMfa} className="space-y-4" data-testid="login-mfa-form">
@@ -195,6 +429,17 @@ export default function LoginPage() {
                     </Button>
                   </form>
                 </Form>
+                <div className="mt-3 text-center text-xs">
+                  <button
+                    type="button"
+                    onClick={handleForgotMfa}
+                    disabled={forgotMfaSending}
+                    className="text-muted-foreground hover:text-primary"
+                    data-testid="forgot-mfa-button"
+                  >
+                    {forgotMfaSending ? "Sending…" : "Lost authenticator? Email a reset link"}
+                  </button>
+                </div>
               </motion.div>
             ) : (
               <motion.div key="login" {...panelMotion}>
@@ -297,7 +542,11 @@ export default function LoginPage() {
             )}
           </AnimatePresence>
 
-          {process.env.REACT_APP_SHOW_DEMO_CREDENTIALS === "true" && !mfaPending && (
+          {!mfaPending && !enrollPending && !recoveryCodes && (
+            <PwaInstallBanner compact className="mt-4" />
+          )}
+
+          {process.env.REACT_APP_SHOW_DEMO_CREDENTIALS === "true" && !mfaPending && !enrollPending && !recoveryCodes && (
             <div className="mt-6 border-t pt-4 text-xs text-muted-foreground space-y-1">
               <div className="font-medium text-foreground">Demo accounts</div>
               <div>admin@demo.com / Admin@123</div>

@@ -26,7 +26,7 @@ load_dotenv(ROOT / ".env")
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import (APIRouter, BackgroundTasks, Depends, FastAPI, File,
-                     HTTPException, Request, Response, UploadFile)
+                     HTTPException, Query, Request, Response, UploadFile)
 from fastapi.concurrency import run_in_threadpool
 from openpyxl import load_workbook
 from pydantic import ValidationError
@@ -38,14 +38,21 @@ from starlette.responses import JSONResponse
 from bootstrap_admin import ensure_provisional_admin
 from cookie_auth import (UNSAFE_METHODS, clear_session_cookies, csrf_header_matches,
                          new_csrf_token, read_session_id, set_session_cookies)
-from email_service import send_reset_email, send_temp_password_email, send_test_email
+from email_service import (
+    send_late_arrival_request,
+    send_mfa_reset_email,
+    send_reset_email,
+    send_temp_password_email,
+    send_test_email,
+)
 import mfa_service
 from models import (AdminSettingsPatchIn, AdminTestEmailIn, AttendanceCutoffUpdate,
-                    AttendanceDayStatus, BulkAttendanceIn, ChangePasswordIn, CheckInResult,
+                    AttendanceDayStatus, AdminAttendanceOverrideIn, BulkAttendanceIn, ChangePasswordIn, CheckInResult,
                     CompleteSetupIn, EmployeeIn, EmployeePatch, FirstLoginIn,
-                    ForgotPasswordIn, HolidayIn, LoginIn, ManualCheckInIn,
-                    MealTypeOut, MfaCodeIn, PushSubscriptionIn, ResetPasswordIn,
-                    SelfCollectIn, TokenOut, WalkInIn, WebAuthnLoginOptionsIn,
+                    ForgotPasswordIn, HolidayIn, LateArrivalDecideIn, LateArrivalRequestIn,
+                    LateArrivalRequestOut, LoginIn, ManualCheckInIn,
+                    MealTypeOut, MfaCodeIn, PublicUserOut, PushSubscriptionIn, ResetMfaIn,
+                    ResetPasswordIn, SelfCollectIn, TokenOut, WalkInIn, WebAuthnLoginOptionsIn,
                     WebAuthnLoginVerifyIn, WebAuthnRegisterVerifyIn)
 from mongo_client import create_mongo_client, get_db_name
 from production_config import assert_production_config
@@ -53,7 +60,7 @@ from push_service import push_configured, send_push, vapid_public_key
 from rate_limit import configure as configure_rate_limit, rate_limit
 from reports import generate_excel, generate_pdf
 from secrets_provider import get_secret
-from security import (MIN_PASSWORD_LENGTH, create_reset_token,
+from security import (MIN_PASSWORD_LENGTH, create_mfa_reset_token, create_reset_token,
                       decode_reset_token, hash_password, verify_password)
 from security_headers import SecurityHeadersMiddleware
 import session_service
@@ -71,6 +78,7 @@ users_col = db.users
 regs_col = db.registrations  # legacy per-meal registrations (retained for historical reads)
 attendance_col = db.attendance  # daily in/out declarations
 checkins_col = db.checkins
+late_arrival_requests_col = db.late_arrival_requests
 holidays_col = db.holidays
 config_col = db.meal_config  # single doc: attendance cutoff + meal labels
 audit_col = db.audit_logs
@@ -246,7 +254,9 @@ async def require_csrf(request: Request) -> None:
             path.endswith("/auth/login")
             or path.endswith("/auth/first-login")
             or path.endswith("/auth/forgot-password")
+            or path.endswith("/auth/forgot-mfa")
             or path.endswith("/auth/reset-password")
+            or path.endswith("/auth/reset-mfa")
             or path.endswith("/auth/webauthn/login/options")
             or path.endswith("/auth/webauthn/login/verify")
         )
@@ -279,20 +289,51 @@ async def _establish_session(response: Response, user: dict, *, mfa_verified: bo
     )
     csrf = new_csrf_token()
     set_session_cookies(response, session["id"], csrf)
-    mfa_required = (
-        user.get("role") == "admin"
-        and bool(user.get("mfa_enabled"))
-        and not mfa_verified
-        and not user.get("must_complete_setup")
+    is_admin = user.get("role") == "admin"
+    setup_pending = bool(user.get("must_complete_setup"))
+    mfa_on = bool(user.get("mfa_enabled"))
+    secret_readable = (
+        bool(mfa_service.decrypt_secret(user.get("mfa_secret_enc") or "")) if mfa_on else False
     )
+    # Undecryptable secret (key rotation) forces re-enrollment rather than a stuck verify loop.
+    mfa_required = is_admin and mfa_on and secret_readable and not mfa_verified and not setup_pending
+    mfa_enrollment_required = is_admin and (not mfa_on or not secret_readable) and not setup_pending
     return TokenOut(
         role=user["role"],
         name=user["name"],
         id=user["id"],
-        must_reset_password=not user.get("password_set", False) and not user.get("must_complete_setup"),
-        must_complete_setup=bool(user.get("must_complete_setup")),
+        must_reset_password=not user.get("password_set", False) and not setup_pending,
+        must_complete_setup=setup_pending,
         mfa_required=mfa_required,
+        mfa_enrollment_required=mfa_enrollment_required,
     )
+
+
+def _session_mfa_ok(user: dict) -> bool:
+    """Whether a new session may start as MFA-verified for this user."""
+    return not (
+        user.get("role") == "admin"
+        and user.get("mfa_enabled")
+        and not user.get("must_complete_setup")
+    )
+
+
+def _admin_mfa_secret_readable(user: dict) -> bool:
+    if not user.get("mfa_enabled"):
+        return False
+    return bool(mfa_service.decrypt_secret(user.get("mfa_secret_enc") or ""))
+
+
+def _enforce_admin_mfa(user: dict) -> None:
+    """Raise if an admin has not completed MFA enrollment + verification."""
+    if user.get("role") != "admin":
+        return
+    if user.get("must_complete_setup"):
+        raise HTTPException(403, "Complete first-time setup first")
+    if not user.get("mfa_enabled") or not _admin_mfa_secret_readable(user):
+        raise HTTPException(403, "MFA enrollment required")
+    if not user.get("_mfa_verified"):
+        raise HTTPException(403, "MFA verification required")
 
 
 def require_roles(*roles: str):
@@ -301,8 +342,7 @@ def require_roles(*roles: str):
             raise HTTPException(403, "Complete first-time setup first")
         if user.get("role") not in roles:
             raise HTTPException(403, f"Requires role: {' or '.join(roles)}")
-        if user.get("role") == "admin" and user.get("mfa_enabled") and not user.get("_mfa_verified"):
-            raise HTTPException(403, "MFA verification required")
+        _enforce_admin_mfa(user)
         return user
     return _dep
 
@@ -316,6 +356,12 @@ def require_roles_pre_mfa(*roles: str):
             raise HTTPException(403, f"Requires role: {' or '.join(roles)}")
         return user
     return _dep
+
+
+async def require_admin_mfa_if_admin(user=Depends(current_user)):
+    """For shared employee routes: admins must satisfy MFA before mutations."""
+    _enforce_admin_mfa(user)
+    return user
 
 
 # ---------------- Startup / seed ----------------
@@ -342,13 +388,15 @@ async def _startup():
     await attendance_col.create_index([("employee_id", 1), ("date", 1)], unique=True)
     await attendance_col.create_index([("date", 1), ("status", 1)])
     await checkins_col.create_index([("employee_id", 1), ("date", 1), ("meal", 1)], unique=True)
+    await late_arrival_requests_col.create_index([("employee_id", 1), ("date", 1)], unique=True)
+    await late_arrival_requests_col.create_index([("date", 1), ("status", 1)])
     await holidays_col.create_index("date", unique=True)
     await emails_col.create_index("created_at", expireAfterSeconds=EMAIL_LOG_TTL_SECONDS)
     # Scrub legacy email-log rows that stored reset tokens / temp passwords in html.
     await emails_col.update_many(
         {
             "$or": [
-                {"kind": {"$in": ["temp_password", "password_reset"]}},
+                {"kind": {"$in": ["temp_password", "password_reset", "mfa_reset"]}},
                 {"subject": "Reset your Meal Register password"},
                 {"subject": "Welcome to Meal Register \u2014 your temporary password"},
             ],
@@ -476,8 +524,7 @@ async def login(body: LoginIn, response: Response):
     if not (hashed and verify_password(body.password, hashed)):
         raise HTTPException(401, "Invalid credentials")
     # Admin with MFA enabled gets a session that still requires MFA challenge.
-    mfa_ok = not (u.get("role") == "admin" and u.get("mfa_enabled") and not u.get("must_complete_setup"))
-    return await _establish_session(response, u, mfa_verified=mfa_ok)
+    return await _establish_session(response, u, mfa_verified=_session_mfa_ok(u))
 
 
 @api.post(
@@ -528,16 +575,23 @@ async def first_login(body: FirstLoginIn, response: Response):
         raise HTTPException(401, "Invalid temporary password")
     _validate_password(body.new_password)
     u = await _set_password(u["id"], body.new_password)
-    return await _establish_session(response, u, mfa_verified=True)
+    return await _establish_session(response, u, mfa_verified=_session_mfa_ok(u))
 
 
-@api.post("/auth/change-password", dependencies=[Depends(rate_limit("change-password"))])
-async def change_password(body: ChangePasswordIn, response: Response, user=Depends(current_user)):
+@api.post(
+    "/auth/change-password",
+    dependencies=[Depends(rate_limit("change-password"))],
+)
+async def change_password(
+    body: ChangePasswordIn,
+    response: Response,
+    user=Depends(require_admin_mfa_if_admin),
+):
     if not verify_password(body.old_password, user.get("password_hash", "")):
         raise HTTPException(401, "Old password is incorrect")
     _validate_password(body.new_password)
     updated = await _set_password(user["id"], body.new_password)
-    return await _establish_session(response, updated, mfa_verified=True)
+    return await _establish_session(response, updated, mfa_verified=_session_mfa_ok(updated))
 
 
 @api.post("/auth/forgot-password", dependencies=[Depends(rate_limit("forgot-password"))])
@@ -549,18 +603,40 @@ async def forgot_password(body: ForgotPasswordIn, background: BackgroundTasks):
         background.add_task(_dispatch_email, send_reset_email, u["email"], u["name"], link)
         now = _now()
         await password_resets_col.update_many(
-            {"user_id": u["id"], "used": {"$ne": True}},
+            {
+                "user_id": u["id"],
+                "used": {"$ne": True},
+                "$or": [{"purpose": "password_reset"}, {"purpose": {"$exists": False}}],
+            },
             {"$set": {"used": True, "invalidated_at": _iso(now)}},
         )
         await password_resets_col.insert_one(
             {
                 "jti": jti,
                 "user_id": u["id"],
+                "purpose": "password_reset",
                 "used": False,
                 "created_at": now,
             }
         )
     return {"ok": True}
+
+
+async def _consume_reset_jti(jti: str, *, purpose: str = "password_reset"):
+    """Atomically mark a reset-token jti as used. Returns the doc or None if already used."""
+    if purpose == "password_reset":
+        filt = {
+            "jti": jti,
+            "used": {"$ne": True},
+            "$or": [{"purpose": "password_reset"}, {"purpose": {"$exists": False}}],
+        }
+    else:
+        filt = {"jti": jti, "used": {"$ne": True}, "purpose": purpose}
+    return await password_resets_col.find_one_and_update(
+        filt,
+        {"$set": {"used": True, "used_at": _iso(_now())}},
+        return_document=ReturnDocument.AFTER,
+    )
 
 
 @api.post("/auth/reset-password", response_model=TokenOut, dependencies=[Depends(rate_limit("reset-password"))])
@@ -571,11 +647,7 @@ async def reset_password(body: ResetPasswordIn, response: Response):
         raise HTTPException(400, "Invalid or expired token")
     if payload.get("typ") != "reset" or not payload.get("jti"):
         raise HTTPException(400, "Invalid or expired token")
-    consumed = await password_resets_col.find_one_and_update(
-        {"jti": payload["jti"], "used": {"$ne": True}},
-        {"$set": {"used": True, "used_at": _iso(_now())}},
-        return_document=ReturnDocument.AFTER,
-    )
+    consumed = await _consume_reset_jti(payload["jti"], purpose="password_reset")
     if not consumed:
         raise HTTPException(400, "Invalid or expired token")
     u = await users_col.find_one({"id": payload["sub"]})
@@ -583,7 +655,52 @@ async def reset_password(body: ResetPasswordIn, response: Response):
         raise HTTPException(404, "User not found")
     _validate_password(body.new_password)
     u = await _set_password(u["id"], body.new_password)
-    return await _establish_session(response, u, mfa_verified=True)
+    return await _establish_session(response, u, mfa_verified=_session_mfa_ok(u))
+
+
+@api.post("/auth/forgot-mfa", dependencies=[Depends(rate_limit("forgot-mfa"))])
+async def forgot_mfa(body: ForgotPasswordIn, background: BackgroundTasks):
+    """Email an MFA reset link for admins who lost their authenticator."""
+    u = await users_col.find_one({"email": body.email.lower()})
+    if u and u.get("role") == "admin" and u.get("mfa_enabled") and not u.get("must_complete_setup"):
+        token, jti = create_mfa_reset_token(u["id"])
+        link = f"{get_secret('APP_BASE_URL', os.environ.get('APP_BASE_URL'))}/reset-mfa?token={token}"
+        background.add_task(_dispatch_email, send_mfa_reset_email, u["email"], u["name"], link)
+        now = _now()
+        await password_resets_col.update_many(
+            {"user_id": u["id"], "used": {"$ne": True}, "purpose": "mfa_reset"},
+            {"$set": {"used": True, "invalidated_at": _iso(now)}},
+        )
+        await password_resets_col.insert_one(
+            {
+                "jti": jti,
+                "user_id": u["id"],
+                "purpose": "mfa_reset",
+                "used": False,
+                "created_at": now,
+            }
+        )
+    return {"ok": True}
+
+
+@api.post("/auth/reset-mfa", dependencies=[Depends(rate_limit("reset-mfa"))])
+async def reset_mfa(body: ResetMfaIn):
+    """Disable MFA after a valid emailed reset token; user must re-enroll on next login."""
+    try:
+        payload = decode_reset_token(body.token)
+    except jwt.PyJWTError:
+        raise HTTPException(400, "Invalid or expired token")
+    if payload.get("typ") != "mfa_reset" or not payload.get("jti"):
+        raise HTTPException(400, "Invalid or expired token")
+    consumed = await _consume_reset_jti(payload["jti"], purpose="mfa_reset")
+    if not consumed:
+        raise HTTPException(400, "Invalid or expired token")
+    u = await users_col.find_one({"id": payload["sub"]})
+    if not u or u.get("role") != "admin":
+        raise HTTPException(404, "User not found")
+    await _clear_user_mfa(u["id"])
+    await _audit("mfa_reset_email", u["id"], f"user:{u['id']}")
+    return {"ok": True}
 
 
 @api.post("/auth/logout", dependencies=[Depends(require_csrf)])
@@ -609,9 +726,44 @@ async def _set_password(user_id: str, new_password: str) -> dict:
     return updated
 
 
-@api.get("/auth/me")
+async def _clear_user_mfa(user_id: str) -> None:
+    """Disable MFA and revoke sessions so the admin must re-enroll."""
+    await users_col.update_one(
+        {"id": user_id},
+        {
+            "$set": {
+                "mfa_enabled": False,
+                "mfa_secret_enc": None,
+                "mfa_recovery_hashes": [],
+            }
+        },
+    )
+    await session_service.revoke_all_user_sessions(user_id)
+
+
+@api.get("/auth/me", response_model=PublicUserOut)
 async def me(user=Depends(current_user)):
-    return _serialize({k: v for k, v in user.items() if k not in ("password_hash", "mfa_secret_enc", "mfa_recovery_hashes")})
+    must_complete = bool(user.get("must_complete_setup"))
+    password_set = bool(user.get("password_set", False))
+    mfa_enabled = bool(user.get("mfa_enabled"))
+    mfa_verified = bool(user.get("_mfa_verified"))
+    is_admin = user.get("role") == "admin"
+    secret_readable = _admin_mfa_secret_readable(user) if mfa_enabled else False
+    return PublicUserOut(
+        id=user["id"],
+        email=user.get("email"),
+        name=user.get("name") or "",
+        role=user["role"],
+        employee_code=user.get("employee_code"),
+        department=user.get("department"),
+        status=user.get("status"),
+        password_set=password_set,
+        must_complete_setup=must_complete,
+        must_reset_password=not password_set and not must_complete,
+        mfa_enabled=mfa_enabled and secret_readable,
+        mfa_required=is_admin and mfa_enabled and secret_readable and not mfa_verified and not must_complete,
+        mfa_enrollment_required=is_admin and (not mfa_enabled or not secret_readable) and not must_complete,
+    )
 
 
 @api.post(
@@ -621,7 +773,10 @@ async def me(user=Depends(current_user)):
 async def mfa_enroll(user=Depends(require_roles_pre_mfa("admin"))):
     """Begin TOTP enrollment for an admin. Returns otpauth URI (show as QR once)."""
     if user.get("mfa_enabled"):
-        raise HTTPException(400, "MFA already enabled")
+        secret = mfa_service.decrypt_secret(user.get("mfa_secret_enc") or "")
+        if secret:
+            raise HTTPException(400, "MFA already enabled")
+        # Encrypted secret unreadable (e.g. Fernet key rotated) — allow repair enroll.
     secret = mfa_service.generate_totp_secret()
     await users_col.update_one(
         {"id": user["id"]},
@@ -667,12 +822,22 @@ async def mfa_verify(body: MfaCodeIn, response: Response, user=Depends(require_r
     secret = mfa_service.decrypt_secret(user.get("mfa_secret_enc") or "")
     ok = mfa_service.verify_totp(secret, body.code) if secret else False
     if not ok:
-        idx = mfa_service.consume_recovery_code(user.get("mfa_recovery_hashes") or [], body.code)
-        if idx is None:
-            raise HTTPException(401, "Invalid MFA code")
         hashes = list(user.get("mfa_recovery_hashes") or [])
-        hashes.pop(idx)
-        await users_col.update_one({"id": user["id"]}, {"$set": {"mfa_recovery_hashes": hashes}})
+        idx = mfa_service.consume_recovery_code(hashes, body.code)
+        if idx is None:
+            if not secret:
+                raise HTTPException(
+                    401,
+                    "Authenticator configuration is broken — use a recovery code or reset MFA via email",
+                )
+            raise HTTPException(401, "Invalid MFA code")
+        consumed_hash = hashes[idx]
+        result = await users_col.update_one(
+            {"id": user["id"], "mfa_recovery_hashes": consumed_hash},
+            {"$pull": {"mfa_recovery_hashes": consumed_hash}},
+        )
+        if result.modified_count != 1:
+            raise HTTPException(401, "Invalid MFA code")
     await session_service.mark_mfa_verified(user["_session_id"])
     user["_mfa_verified"] = True
     return TokenOut(
@@ -681,7 +846,25 @@ async def mfa_verify(body: MfaCodeIn, response: Response, user=Depends(require_r
         id=user["id"],
         must_reset_password=not user.get("password_set", False),
         mfa_required=False,
+        mfa_enrollment_required=False,
     )
+
+
+@api.post(
+    "/auth/mfa/recovery-codes",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("mfa-recovery-codes", max_requests=5))],
+)
+async def mfa_regenerate_recovery_codes(user=Depends(require_roles("admin"))):
+    """Replace recovery codes; returns plaintext once (caller must store them)."""
+    if not user.get("mfa_enabled"):
+        raise HTTPException(400, "MFA is not enabled")
+    plain_codes, hashes = mfa_service.generate_recovery_codes()
+    await users_col.update_one(
+        {"id": user["id"]},
+        {"$set": {"mfa_recovery_hashes": hashes}},
+    )
+    await _audit("mfa_recovery_codes_regen", user["id"], f"user:{user['id']}")
+    return {"ok": True, "recovery_codes": plain_codes}
 
 
 # ---------------- WebAuthn / passkeys ----------------
@@ -690,14 +873,20 @@ async def webauthn_status():
     return {"enabled": webauthn_service.is_enabled()}
 
 
-@api.post("/auth/webauthn/register/options", dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/webauthn/register/options",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("webauthn-enroll", max_requests=20))],
+)
 async def webauthn_register_options(
     user=Depends(require_roles("employee", "admin", "counter")),
 ):
     return await webauthn_service.begin_registration(user)
 
 
-@api.post("/auth/webauthn/register/verify", dependencies=[Depends(require_csrf)])
+@api.post(
+    "/auth/webauthn/register/verify",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("webauthn-enroll", max_requests=20))],
+)
 async def webauthn_register_verify(
     body: WebAuthnRegisterVerifyIn,
     user=Depends(require_roles("employee", "admin", "counter")),
@@ -735,7 +924,10 @@ async def webauthn_list_credentials(
     ]
 
 
-@api.delete("/auth/webauthn/credentials/{credential_id}", dependencies=[Depends(require_csrf)])
+@api.delete(
+    "/auth/webauthn/credentials/{credential_id}",
+    dependencies=[Depends(require_csrf), Depends(rate_limit("webauthn-enroll", max_requests=20))],
+)
 async def webauthn_revoke_credential(
     credential_id: str,
     user=Depends(require_roles("employee", "admin", "counter")),
@@ -1025,7 +1217,262 @@ async def regenerate_password(emp_id: str, background: BackgroundTasks, user=Dep
     await session_service.revoke_all_user_sessions(emp_id)
     background.add_task(_dispatch_email, send_temp_password_email, u["email"], u["name"], temp)
     await _audit("regenerate_password", user["id"], f"user:{emp_id}")
-    return {"temp_password": temp}
+    return {"ok": True, "temp_password": temp}
+
+
+@api.post(
+    "/admin/employees/{emp_id}/mfa-reset",
+    dependencies=[Depends(rate_limit("admin-mfa-reset", max_requests=10))],
+)
+async def admin_reset_employee_mfa(emp_id: str, user=Depends(require_roles("admin"))):
+    """Clear MFA for an admin (peer or self when verified). Target must re-enroll."""
+    target = await users_col.find_one({"id": emp_id})
+    if not target:
+        raise HTTPException(404, "Employee not found")
+    if target.get("role") != "admin":
+        raise HTTPException(400, "MFA reset applies to admin accounts only")
+    if target.get("id") == user.get("id") and not user.get("_mfa_verified"):
+        raise HTTPException(403, "MFA verification required")
+    if not target.get("mfa_enabled") and not target.get("mfa_secret_enc"):
+        raise HTTPException(400, "MFA is not enabled for this admin")
+    await _clear_user_mfa(emp_id)
+    await _audit("mfa_reset_by_admin", user["id"], f"user:{emp_id}")
+    return {"ok": True}
+
+
+@api.post(
+    "/admin/employees/{emp_id}/attendance",
+    response_model=AttendanceDayStatus,
+    dependencies=[Depends(rate_limit("admin-attendance-override", max_requests=30))],
+)
+async def admin_override_attendance(
+    emp_id: str,
+    body: AdminAttendanceOverrideIn,
+    user=Depends(require_roles("admin")),
+):
+    """Set an employee's day declaration; force=True bypasses cutoff/past/holiday locks."""
+    target = await users_col.find_one({"id": emp_id})
+    if not target:
+        raise HTTPException(404, "Employee not found")
+    try:
+        tgt = date.fromisoformat(body.date)
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    holiday = await _is_holiday(body.date)
+    can, lock = _can_declare(tgt, await _get_attendance_cutoff(), _now_business(), holiday is not None)
+    if not can and not body.force:
+        raise HTTPException(400, f"Cannot set attendance ({lock}). Retry with force=true.")
+    if body.status == "out" and await _employee_has_collection(emp_id, body.date) and not body.force:
+        raise HTTPException(
+            400,
+            "Employee already collected a meal that day. Retry with force=true to override.",
+        )
+    await _apply_attendance_status(
+        emp_id,
+        body.date,
+        body.status,
+        source="admin_override",
+        overridden_by=user["id"],
+    )
+    await _audit(
+        "admin_attendance_override",
+        user["id"],
+        f"user:{emp_id}",
+        {
+            "date": body.date,
+            "status": body.status,
+            "force": body.force,
+            "lock": lock,
+            "has_collection": await _employee_has_collection(emp_id, body.date),
+        },
+    )
+    return await _attendance_status_for(emp_id, body.date)
+
+
+async def _apply_attendance_status(
+    emp_id: str,
+    d: str,
+    status: str,
+    *,
+    source: str,
+    overridden_by: Optional[str] = None,
+) -> None:
+    """Upsert attendance and, when marking in, clear prior walk-in flags for that day."""
+    fields = {
+        "status": status,
+        "declared_at": _iso(_now()),
+        "source": source,
+    }
+    if overridden_by:
+        fields["overridden_by"] = overridden_by
+    await attendance_col.update_one(
+        {"employee_id": emp_id, "date": d},
+        {
+            "$set": fields,
+            "$setOnInsert": {"id": secrets.token_hex(8), "employee_id": emp_id, "date": d},
+        },
+        upsert=True,
+    )
+    if status == "in":
+        att_doc = await attendance_col.find_one({"employee_id": emp_id, "date": d})
+        if att_doc:
+            await checkins_col.update_many(
+                {"employee_id": emp_id, "date": d, "is_walk_in": True},
+                {"$set": {"is_walk_in": False, "attendance_id": att_doc.get("id")}},
+            )
+
+
+def _late_arrival_out(doc: dict, emp: Optional[dict] = None) -> LateArrivalRequestOut:
+    emp = emp or {}
+    return LateArrivalRequestOut(
+        id=doc["id"],
+        employee_id=doc["employee_id"],
+        employee_name=emp.get("name") or doc.get("employee_name") or "",
+        employee_code=emp.get("employee_code") or doc.get("employee_code") or "",
+        date=doc["date"],
+        status=doc["status"],
+        reason=doc.get("reason") or "",
+        admin_note=doc.get("admin_note") or "",
+        requested_at=doc.get("requested_at") or "",
+        decided_at=doc.get("decided_at"),
+        decided_by=doc.get("decided_by"),
+    )
+
+
+async def _notify_admins_late_arrival(emp: dict, request_date: str, reason: str) -> None:
+    """Best-effort email + push to active admins. Never raises to the request path."""
+    name = emp.get("name") or "Employee"
+    code = emp.get("employee_code") or ""
+    try:
+        admins = await users_col.find(
+            {"role": "admin", "status": "active"},
+            {"_id": 0, "id": 1, "email": 1, "name": 1},
+        ).to_list(500)
+    except PyMongoError:
+        log.exception("late-arrival notify: failed to load admins")
+        return
+    for admin in admins:
+        email = (admin.get("email") or "").strip()
+        if email:
+            await _dispatch_email(
+                send_late_arrival_request,
+                email,
+                name,
+                code,
+                request_date,
+                reason or "",
+            )
+    if not push_configured():
+        return
+    admin_ids = [a["id"] for a in admins if a.get("id")]
+    if not admin_ids:
+        return
+    title = "Late arrival request"
+    body = f"{name} asked to be marked Coming in for {request_date}"
+    try:
+        async for sub in push_subs_col.find({"employee_id": {"$in": admin_ids}}):
+            record = await run_in_threadpool(send_push, sub, title, body, "/admin")
+            if record.get("expired"):
+                await push_subs_col.delete_one({"endpoint": sub.get("endpoint")})
+    except Exception:
+        log.exception("late-arrival notify: push fan-out failed")
+
+
+@api.get(
+    "/admin/late-arrival-requests",
+    response_model=List[LateArrivalRequestOut],
+    dependencies=[Depends(rate_limit("admin-late-arrival-list", max_requests=60))],
+)
+async def list_late_arrival_requests(
+    status: str = "pending",
+    req_date: Optional[str] = Query(None, alias="date"),
+    user=Depends(require_roles("admin")),
+):
+    d = req_date or _today_iso()
+    try:
+        date.fromisoformat(d)
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    if status not in ("pending", "approved", "denied", "all"):
+        raise HTTPException(400, "status must be pending, approved, denied, or all")
+    query: dict = {"date": d}
+    if status != "all":
+        query["status"] = status
+    docs = await late_arrival_requests_col.find(query, {"_id": 0}).sort("requested_at", 1).to_list(200)
+    emp_ids = list({doc["employee_id"] for doc in docs})
+    emps = {}
+    if emp_ids:
+        async for u in users_col.find({"id": {"$in": emp_ids}}, {"_id": 0, "id": 1, "name": 1, "employee_code": 1}):
+            emps[u["id"]] = u
+    return [_late_arrival_out(doc, emps.get(doc["employee_id"])) for doc in docs]
+
+
+@api.post(
+    "/admin/late-arrival-requests/{request_id}/decide",
+    response_model=LateArrivalRequestOut,
+    dependencies=[Depends(rate_limit("admin-late-arrival-decide", max_requests=30))],
+)
+async def decide_late_arrival_request(
+    request_id: str,
+    body: LateArrivalDecideIn,
+    user=Depends(require_roles("admin")),
+):
+    doc = await late_arrival_requests_col.find_one({"id": request_id})
+    if not doc:
+        raise HTTPException(404, "Request not found")
+    if doc.get("status") != "pending":
+        raise HTTPException(400, "Request already decided")
+    now_iso = _iso(_now())
+    note = (body.note or "").strip()
+    if body.decision == "approve":
+        await _apply_attendance_status(
+            doc["employee_id"],
+            doc["date"],
+            "in",
+            source="late_arrival_approval",
+            overridden_by=user["id"],
+        )
+        updated = await late_arrival_requests_col.find_one_and_update(
+            {"id": request_id, "status": "pending"},
+            {
+                "$set": {
+                    "status": "approved",
+                    "admin_note": note,
+                    "decided_at": now_iso,
+                    "decided_by": user["id"],
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        await _audit(
+            "late_arrival_approved",
+            user["id"],
+            f"user:{doc['employee_id']}",
+            {"request_id": request_id, "date": doc["date"], "note": note},
+        )
+    else:
+        updated = await late_arrival_requests_col.find_one_and_update(
+            {"id": request_id, "status": "pending"},
+            {
+                "$set": {
+                    "status": "denied",
+                    "admin_note": note,
+                    "decided_at": now_iso,
+                    "decided_by": user["id"],
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        await _audit(
+            "late_arrival_denied",
+            user["id"],
+            f"user:{doc['employee_id']}",
+            {"request_id": request_id, "date": doc["date"], "note": note},
+        )
+    if not updated:
+        raise HTTPException(400, "Request already decided")
+    emp = await users_col.find_one({"id": doc["employee_id"]}, {"_id": 0, "name": 1, "employee_code": 1})
+    return _late_arrival_out(updated, emp)
 
 
 BULK_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
@@ -1198,6 +1645,8 @@ def _can_register(target: date, cutoff: time, now: datetime, holiday: bool) -> t
 
 def _can_declare(target: date, cutoff: time, now: datetime, holiday: bool) -> tuple[bool, Optional[str]]:
     """Whether an employee may still set/change their in/out declaration for a date."""
+    if target.weekday() >= 5:
+        return False, "weekend"
     return _can_register(target, cutoff, now, holiday)
 
 
@@ -1212,6 +1661,10 @@ async def _set_attendance(emp_id: str, d: str, status: str) -> None:
     )
 
 
+async def _employee_has_collection(emp_id: str, d: str) -> bool:
+    return await checkins_col.count_documents({"employee_id": emp_id, "date": d}, limit=1) > 0
+
+
 async def _attendance_status_for(emp_id: str, d: str) -> AttendanceDayStatus:
     holiday = await _is_holiday(d)
     cutoff_str = await _get_attendance_cutoff_str()
@@ -1220,16 +1673,108 @@ async def _attendance_status_for(emp_id: str, d: str) -> AttendanceDayStatus:
     if doc:
         status = "in" if doc.get("status") == "in" else "out"
     can, lock = _can_declare(date.fromisoformat(d), _parse_hhmm(cutoff_str), _now_business(), holiday is not None)
+    has_collection = await _employee_has_collection(emp_id, d)
     return AttendanceDayStatus(
         date=d, status=status, is_holiday=holiday is not None,
         holiday_reason=(holiday or {}).get("reason", ""),
         can_declare=can, lock_reason=lock, cutoff_time=cutoff_str,
+        has_collection=has_collection,
+        can_mark_out=not has_collection,
     )
 
 
 @api.get("/attendance/today", response_model=AttendanceDayStatus)
 async def attendance_today(user=Depends(current_user)):
     return await _attendance_status_for(user["id"], _today_iso())
+
+
+@api.get(
+    "/attendance/late-arrival-request/today",
+    response_model=Optional[LateArrivalRequestOut],
+)
+async def late_arrival_request_today(user=Depends(current_user)):
+    d = _today_iso()
+    doc = await late_arrival_requests_col.find_one({"employee_id": user["id"], "date": d}, {"_id": 0})
+    if not doc:
+        return None
+    return _late_arrival_out(doc, user)
+
+
+@api.post(
+    "/attendance/late-arrival-request",
+    response_model=LateArrivalRequestOut,
+    dependencies=[Depends(rate_limit("late-arrival-request", max_requests=20))],
+)
+async def create_late_arrival_request(
+    body: LateArrivalRequestIn,
+    background: BackgroundTasks,
+    user=Depends(require_admin_mfa_if_admin),
+):
+    """Employee asks to be marked Coming in after cutoff/weekend lock."""
+    d = _today_iso()
+    tgt = date.fromisoformat(d)
+    holiday = await _is_holiday(d)
+    if holiday is not None:
+        raise HTTPException(400, "Cannot request late arrival on a holiday")
+    can, lock = _can_declare(tgt, await _get_attendance_cutoff(), _now_business(), False)
+    if can:
+        raise HTTPException(400, "Declaration is still open — mark Coming in yourself")
+    if lock not in ("cutoff", "weekend"):
+        raise HTTPException(400, f"Cannot request late arrival ({lock})")
+    att = await attendance_col.find_one({"employee_id": user["id"], "date": d})
+    if att and att.get("status") == "in":
+        raise HTTPException(400, "Already marked Coming in")
+    existing = await late_arrival_requests_col.find_one({"employee_id": user["id"], "date": d})
+    if existing and existing.get("status") == "pending":
+        raise HTTPException(400, "A late arrival request is already pending")
+    if existing and existing.get("status") == "approved":
+        raise HTTPException(400, "Late arrival was already approved")
+    reason = (body.reason or "").strip()
+    now_iso = _iso(_now())
+    if existing and existing.get("status") == "denied":
+        updated = await late_arrival_requests_col.find_one_and_update(
+            {"id": existing["id"]},
+            {
+                "$set": {
+                    "status": "pending",
+                    "reason": reason,
+                    "admin_note": "",
+                    "requested_at": now_iso,
+                    "decided_at": None,
+                    "decided_by": None,
+                    "employee_name": user.get("name") or "",
+                    "employee_code": user.get("employee_code") or "",
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        doc = updated
+    else:
+        doc = {
+            "id": secrets.token_hex(8),
+            "employee_id": user["id"],
+            "employee_name": user.get("name") or "",
+            "employee_code": user.get("employee_code") or "",
+            "date": d,
+            "status": "pending",
+            "reason": reason,
+            "admin_note": "",
+            "requested_at": now_iso,
+            "decided_at": None,
+            "decided_by": None,
+        }
+        try:
+            await late_arrival_requests_col.insert_one(doc)
+        except DuplicateKeyError:
+            raise HTTPException(400, "A late arrival request is already pending")
+    await _audit(
+        "late_arrival_requested",
+        user["id"],
+        f"user:{user['id']}",
+        {"date": d, "reason": reason, "lock": lock, "request_id": doc["id"]},
+    )
+    background.add_task(_notify_admins_late_arrival, dict(user), d, reason)
+    return _late_arrival_out(doc, user)
 
 
 @api.get("/attendance/{d}", response_model=AttendanceDayStatus)
@@ -1241,8 +1786,12 @@ async def attendance_day(d: str, user=Depends(current_user)):
     return await _attendance_status_for(user["id"], d)
 
 
-@api.post("/attendance/{d}", response_model=AttendanceDayStatus)
-async def declare_in(d: str, user=Depends(current_user)):
+@api.post(
+    "/attendance/{d}",
+    response_model=AttendanceDayStatus,
+    dependencies=[Depends(rate_limit("attendance-write", max_requests=30))],
+)
+async def declare_in(d: str, user=Depends(require_admin_mfa_if_admin)):
     try:
         tgt = date.fromisoformat(d)
     except ValueError:
@@ -1255,8 +1804,12 @@ async def declare_in(d: str, user=Depends(current_user)):
     return await _attendance_status_for(user["id"], d)
 
 
-@api.delete("/attendance/{d}", response_model=AttendanceDayStatus)
-async def declare_out(d: str, user=Depends(current_user)):
+@api.delete(
+    "/attendance/{d}",
+    response_model=AttendanceDayStatus,
+    dependencies=[Depends(rate_limit("attendance-write", max_requests=30))],
+)
+async def declare_out(d: str, user=Depends(require_admin_mfa_if_admin)):
     try:
         tgt = date.fromisoformat(d)
     except ValueError:
@@ -1265,12 +1818,20 @@ async def declare_out(d: str, user=Depends(current_user)):
     can, lock = _can_declare(tgt, await _get_attendance_cutoff(), _now_business(), holiday is not None)
     if not can:
         raise HTTPException(400, f"Cannot change declaration ({lock})")
+    if await _employee_has_collection(user["id"], d):
+        raise HTTPException(
+            400,
+            "Cannot mark not coming — you already collected a meal today. Ask an admin if this needs correcting.",
+        )
     await _set_attendance(user["id"], d, "out")
     return await _attendance_status_for(user["id"], d)
 
 
-@api.post("/attendance/bulk")
-async def bulk_attendance(body: BulkAttendanceIn, user=Depends(current_user)):
+@api.post(
+    "/attendance/bulk",
+    dependencies=[Depends(rate_limit("attendance-write", max_requests=30))],
+)
+async def bulk_attendance(body: BulkAttendanceIn, user=Depends(require_admin_mfa_if_admin)):
     try:
         start = date.fromisoformat(body.start_date)
         end = date.fromisoformat(body.end_date)
@@ -1287,11 +1848,9 @@ async def bulk_attendance(body: BulkAttendanceIn, user=Depends(current_user)):
     d = start
     while d <= end:
         d_iso = d.isoformat()
-        # Sundays always skipped; Saturdays only when include_weekends is True.
-        if d.weekday() == 6:
-            skipped.append({"date": d_iso, "reason": "sunday"}); d += timedelta(days=1); continue
-        if d.weekday() == 5 and not body.include_weekends:
-            skipped.append({"date": d_iso, "reason": "saturday"}); d += timedelta(days=1); continue
+        # Weekends are never self-declarable (Sat/Sun greyed out).
+        if d.weekday() >= 5:
+            skipped.append({"date": d_iso, "reason": "weekend"}); d += timedelta(days=1); continue
         if body.exclude_holidays and d_iso in holidays:
             skipped.append({"date": d_iso, "reason": "holiday"}); d += timedelta(days=1); continue
         can, lock = _can_declare(d, cutoff, now_local, False)
@@ -1334,7 +1893,7 @@ async def push_vapid_public_key():
 
 
 @api.post("/me/push-subscribe")
-async def push_subscribe(body: PushSubscriptionIn, user=Depends(current_user)):
+async def push_subscribe(body: PushSubscriptionIn, user=Depends(require_admin_mfa_if_admin)):
     await push_subs_col.update_one(
         {"endpoint": body.endpoint},
         {"$set": {
@@ -1349,7 +1908,7 @@ async def push_subscribe(body: PushSubscriptionIn, user=Depends(current_user)):
 
 
 @api.delete("/me/push-subscribe")
-async def push_unsubscribe(endpoint: str, user=Depends(current_user)):
+async def push_unsubscribe(endpoint: str, user=Depends(require_admin_mfa_if_admin)):
     r = await push_subs_col.delete_one({"employee_id": user["id"], "endpoint": endpoint})
     return {"deleted": r.deleted_count}
 
@@ -1458,10 +2017,16 @@ async def _do_checkin(emp: dict, meal: str, d: str, actor_id: str, force_walkin:
         wd = date.fromisoformat(d).weekday()
         if wd in (5, 6):
             day_name = "Saturday" if wd == 5 else "Sunday"
-            return CheckInResult(status="walkin_blocked", message=f"Not declared in. Walk-ins are not allowed on {day_name}.",
-                                  employee={"id": emp["id"], "name": emp["name"], "employee_code": emp.get("employee_code")})
-        return CheckInResult(status="walkin_required", message="Not declared in. Walk-in required.",
-                              employee={"id": emp["id"], "name": emp["name"], "employee_code": emp.get("employee_code")})
+            return CheckInResult(
+                status="walkin_blocked",
+                message=f"Not declared in. Walk-ins are not allowed on {day_name}. Ask an admin to mark Coming in, then collect.",
+                employee={"id": emp["id"], "name": emp["name"], "employee_code": emp.get("employee_code")},
+            )
+        return CheckInResult(
+            status="walkin_required",
+            message="Not on today's headcount. Walk-in collects plates only.",
+            employee={"id": emp["id"], "name": emp["name"], "employee_code": emp.get("employee_code")},
+        )
     is_walk_in = att is None
     ci = {
         "id": secrets.token_hex(8),
@@ -1497,7 +2062,7 @@ async def _do_checkin(emp: dict, meal: str, d: str, actor_id: str, force_walkin:
     response_model=CheckInResult,
     dependencies=[Depends(rate_limit("counter-checkin", max_requests=60))],
 )
-async def counter_self_collect(body: SelfCollectIn, user=Depends(current_user)):
+async def counter_self_collect(body: SelfCollectIn, user=Depends(require_admin_mfa_if_admin)):
     """Employee self-collects a meal after scanning the static counter QR.
 
     Identity comes from the login session (not the QR). A logged-in employee who

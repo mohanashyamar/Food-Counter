@@ -32,9 +32,27 @@ class TokenOut(BaseModel):
     name: str
     id: str
     mfa_required: bool = False
+    mfa_enrollment_required: bool = False
     # Deprecated: kept empty for older clients; do not put session secrets here.
     access_token: str = ""
     token_type: str = "session"
+
+
+class PublicUserOut(BaseModel):
+    """Allowlisted user fields safe to return from ``/auth/me`` (no session secrets)."""
+    id: str
+    email: Optional[str] = None
+    name: str
+    role: Role
+    employee_code: Optional[str] = None
+    department: Optional[str] = None
+    status: Optional[str] = None
+    password_set: bool = False
+    must_complete_setup: bool = False
+    must_reset_password: bool = False
+    mfa_enabled: bool = False
+    mfa_required: bool = False
+    mfa_enrollment_required: bool = False
 
 
 class CompleteSetupIn(BaseModel):
@@ -57,6 +75,10 @@ class ForgotPasswordIn(BaseModel):
 class ResetPasswordIn(BaseModel):
     token: str = Field(min_length=1, max_length=2048)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ResetMfaIn(BaseModel):
+    token: str = Field(min_length=1, max_length=2048)
 
 
 class ChangePasswordIn(BaseModel):
@@ -221,20 +243,53 @@ class AttendanceDayStatus(BaseModel):
     status: AttendanceStatus
     is_holiday: bool
     holiday_reason: Optional[str] = ""
-    can_declare: bool  # false if cutoff passed or holiday or past date
-    lock_reason: Optional[str] = None  # 'cutoff', 'holiday', 'past'
+    can_declare: bool  # false if cutoff, holiday, past, or weekend
+    lock_reason: Optional[str] = None  # 'cutoff', 'holiday', 'past', 'weekend'
     cutoff_time: str  # HH:MM
+    has_collection: bool = False  # true if any meal was collected this date
+    can_mark_out: bool = True  # false when collection exists (self-service)
 
 
 class BulkAttendanceIn(BaseModel):
     start_date: str  # YYYY-MM-DD
     end_date: str    # YYYY-MM-DD
     exclude_holidays: bool = True
-    include_weekends: bool = False  # Saturday only when True; Sunday always skipped
+    include_weekends: bool = False  # ignored: Sat/Sun are never bulk-declarable
 
 
 class AttendanceCutoffUpdate(BaseModel):
     cutoff_time: str  # HH:MM
+
+
+class AdminAttendanceOverrideIn(BaseModel):
+    """Admin force-set of an employee's daily declaration (bypasses cutoff when force=True)."""
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    status: Literal["in", "out"]
+    force: bool = True
+
+
+class LateArrivalRequestIn(BaseModel):
+    """Employee request to be marked Coming in after declaration is locked."""
+    reason: str = Field(default="", max_length=280)
+
+
+class LateArrivalDecideIn(BaseModel):
+    decision: Literal["approve", "deny"]
+    note: str = Field(default="", max_length=280)
+
+
+class LateArrivalRequestOut(BaseModel):
+    id: str
+    employee_id: str
+    employee_name: str = ""
+    employee_code: str = ""
+    date: str
+    status: Literal["pending", "approved", "denied"]
+    reason: str = ""
+    admin_note: str = ""
+    requested_at: str
+    decided_at: Optional[str] = None
+    decided_by: Optional[str] = None
 
 
 class SelfCollectIn(BaseModel):

@@ -37,6 +37,22 @@ def test_reset_email_record_omits_html_and_token():
     assert "eyJhbGciOiJIUzI1NiJ9" not in str(record)
 
 
+def test_mfa_reset_email_record_omits_html_and_token():
+    mock_cfg = MagicMock()
+    mock_cfg.sendgrid_api_key = ""
+    mock_cfg.sendgrid_sandbox = True
+    mock_cfg.app_base_url = "https://example.com"
+    mock_cfg.from_email = "noreply@example.com"
+    mock_cfg.from_name = "Meal Register"
+    reset_link = "https://example.com/reset-mfa?token=eyJhbGciOiJIUzI1NiJ9.payload.sig"
+    with patch.object(email_service.settings_service, "get", return_value=mock_cfg):
+        record = email_service.send_mfa_reset_email("user@example.com", "Ada", reset_link)
+    assert record["kind"] == "mfa_reset"
+    assert record["html"] is None
+    assert record["html_redacted"] is True
+    assert "eyJhbGciOiJIUzI1NiJ9" not in str(record)
+
+
 def test_cutoff_reminder_keeps_html():
     mock_cfg = MagicMock()
     mock_cfg.sendgrid_api_key = ""

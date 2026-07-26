@@ -71,3 +71,34 @@ def test_mfa_fernet_key_required_in_production(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
     errors = pc.collect_production_config_errors()
     assert any("MFA_FERNET_KEY" in e for e in errors)
+
+
+def test_mfa_fernet_must_differ_from_jwt_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    monkeypatch.setenv("CORS_ORIGINS", "https://meals.example.com")
+    monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "false")
+    monkeypatch.setenv("ALLOW_INSECURE_SECRETS", "false")
+    monkeypatch.setenv("JWT_SECRET", "same-secret-value-xxxxxxxx")
+    monkeypatch.setenv("MFA_FERNET_KEY", "same-secret-value-xxxxxxxx")
+    monkeypatch.delenv("ALLOW_SHARED_MFA_FERNET_KEY", raising=False)
+    monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
+    errors = pc.collect_production_config_errors()
+    assert any("must differ from JWT_SECRET" in e for e in errors)
+
+
+def test_shared_mfa_fernet_allowed_with_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    monkeypatch.setenv("CORS_ORIGINS", "https://meals.example.com")
+    monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "false")
+    monkeypatch.setenv("ALLOW_INSECURE_SECRETS", "false")
+    monkeypatch.setenv("JWT_SECRET", "same-secret-value-xxxxxxxx")
+    monkeypatch.setenv("MFA_FERNET_KEY", "same-secret-value-xxxxxxxx")
+    monkeypatch.setenv("ALLOW_SHARED_MFA_FERNET_KEY", "true")
+    monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
+    assert pc.collect_production_config_errors() == []

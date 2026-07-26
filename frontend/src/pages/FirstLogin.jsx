@@ -10,6 +10,7 @@ import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import { firstLoginSchema } from "../lib/schemas/auth";
 import { KeyRound } from "lucide-react";
+import { resolvePostAuthPath } from "../lib/roleHome";
 
 export default function FirstLoginPage() {
   const { firstLogin, user } = useAuth();
@@ -31,8 +32,11 @@ export default function FirstLoginPage() {
     try {
       const data = await firstLogin(values.email, values.temp_password, values.new_password);
       toast.success("Password set. You're in.");
-      const home = data.role === "admin" ? "/admin" : data.role === "counter" ? "/counter" : "/me/today";
-      nav(home, { replace: true });
+      const path = resolvePostAuthPath(data);
+      nav(path || "/login", {
+        replace: true,
+        state: path ? undefined : { email: values.email },
+      });
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Reset failed");
     } finally {

@@ -112,7 +112,6 @@ export const bulkRegisterSchema = z
     start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date required"),
     end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "End date required"),
     excludeHolidays: z.boolean(),
-    includeWeekends: z.boolean(),
   })
   .refine((data) => data.end >= data.start, {
     message: "End date must be on or after start date",

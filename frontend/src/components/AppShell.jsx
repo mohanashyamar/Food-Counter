@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { Button } from "./ui/button";
 import { BrandMark } from "./BrandMark";
+import { PwaInstallBanner } from "./PwaInstallBanner";
 import {
   Drawer,
   DrawerContent,
@@ -115,8 +116,8 @@ export function AppShell({ children }) {
     <div className={`min-h-dvh flex flex-col bg-background ${hideDesktopRail ? "" : "lg:flex-row"}`}>
       {!hideDesktopRail && (
       <aside className={`hidden lg:flex flex-col w-64 border-r p-4 gap-2 ${isInkRail ? "bg-primary text-primary-foreground border-primary" : "bg-card"}`}>
-        <div className="px-2 py-3 flex items-center gap-3">
-          <BrandMark size={32} />
+        <div className="px-2 py-3 space-y-2">
+          <BrandMark size={14} onDark={isInkRail} />
           <div>
             <div className={`font-display text-lg font-bold tracking-tight ${isInkRail ? "text-primary-foreground" : "text-primary"}`}>
               Meal Register
@@ -145,8 +146,8 @@ export function AppShell({ children }) {
 
       {!hideMobileTop && (
         <div className="lg:hidden sticky top-0 z-30 border-b border-primary/15 bg-primary text-primary-foreground px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <BrandMark size={28} />
+          <div className="flex flex-col gap-1 min-w-0">
+            <BrandMark size={14} onDark />
             <div className="min-w-0">
               <div className="font-display text-base font-bold leading-tight tracking-tight">Meal Register</div>
               <div className="text-xs text-primary-foreground/75 truncate">{user.name} · {user.role}</div>
@@ -176,6 +177,11 @@ export function AppShell({ children }) {
               : "flex-1 min-w-0 pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-8"
         }
       >
+        {!isCounterKiosk && (
+          <div className="pt-3 lg:pt-4">
+            <PwaInstallBanner />
+          </div>
+        )}
         {children}
       </main>
 

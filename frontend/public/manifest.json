@@ -1,6 +1,17 @@
 {
-  "short_name": "Meal Register",
+  "id": "/",
+  "lang": "en",
+  "dir": "ltr",
   "name": "Meal Register — Headcount App",
+  "short_name": "Meal Register",
+  "description": "Daily meal registration and live headcount for your team — register, collect at the counter, and manage the day.",
+  "categories": ["business", "productivity"],
+  "scope": "/",
+  "start_url": "/?source=pwa",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#003763",
+  "background_color": "#EAEAEA",
   "icons": [
     {
       "src": "icons/icon-192.png",
@@ -19,10 +30,36 @@
       "purpose": "maskable"
     }
   ],
-  "id": "/",
-  "start_url": "/",
-  "display": "standalone",
-  "orientation": "any",
-  "theme_color": "#003763",
-  "background_color": "#EAEAEA"
+  "screenshots": [
+    {
+      "src": "screenshots/narrow-today.png",
+      "sizes": "1080x1920",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Employee Today — register meals before cutoff"
+    },
+    {
+      "src": "screenshots/wide-counter.png",
+      "sizes": "1920x1080",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Counter kiosk — live meal collection"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Today",
+      "short_name": "Today",
+      "description": "Register meals for today",
+      "url": "/me/today?source=pwa-shortcut",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Counter",
+      "short_name": "Counter",
+      "description": "Open the counter collection screen",
+      "url": "/counter?source=pwa-shortcut",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
 }

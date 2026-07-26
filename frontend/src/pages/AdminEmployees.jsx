@@ -18,10 +18,12 @@ import {
 } from "../components/ui/alert-dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
 import { Skeleton } from "../components/ui/skeleton";
-import { UserPlus, Upload, RotateCcw, UserX, Search, Copy, CheckCircle2, Download, Pencil, Trash2 } from "lucide-react";
+import { UserPlus, Upload, RotateCcw, UserX, Search, Copy, CheckCircle2, Download, Pencil, Trash2, ShieldOff, CalendarDays } from "lucide-react";
 import { toast } from "sonner";
 import { employeeCreateSchema, employeeEditSchema, USER_ROLES } from "../lib/schemas/auth";
 import { useEmployees, useInvalidateEmployees } from "../hooks/use-employees";
+import { fetchBusinessToday } from "../lib/business-date";
+import { format } from "date-fns";
 
 const PAGE_SIZE = 50;
 
@@ -123,6 +125,11 @@ export default function AdminEmployees() {
   const [uploadErrors, setUploadErrors] = useState([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [attOverrideRow, setAttOverrideRow] = useState(null);
+  const [attDate, setAttDate] = useState(() => format(new Date(), "yyyy-MM-dd"));
+  const [attStatus, setAttStatus] = useState("in");
+  const [attForce, setAttForce] = useState(true);
+  const [attSaving, setAttSaving] = useState(false);
   const addForm = useForm({
     resolver: zodResolver(employeeCreateSchema),
     defaultValues: emptyAddForm,
@@ -252,6 +259,35 @@ export default function AdminEmployees() {
     }
   };
 
+  const openAttendanceOverride = (r) => {
+    setAttOverrideRow(r);
+    setAttStatus("in");
+    setAttForce(true);
+    fetchBusinessToday()
+      .then((today) => setAttDate(today))
+      .catch(() => setAttDate(format(new Date(), "yyyy-MM-dd")));
+  };
+
+  const saveAttendanceOverride = async () => {
+    if (!attOverrideRow || !attDate) return;
+    setAttSaving(true);
+    try {
+      await client.post(`/admin/employees/${attOverrideRow.id}/attendance`, {
+        date: attDate,
+        status: attStatus,
+        force: attForce,
+      });
+      toast.success(
+        `Set ${attOverrideRow.name} to ${attStatus === "in" ? "Coming in" : "Not coming"} on ${attDate}`,
+      );
+      setAttOverrideRow(null);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Override failed");
+    } finally {
+      setAttSaving(false);
+    }
+  };
+
   const runConfirmAction = async () => {
     if (!confirmAction) return;
     const { type, row } = confirmAction;
@@ -276,6 +312,13 @@ export default function AdminEmployees() {
         setLastCreds([{ email: row.email, name: row.name, temp_password: data.temp_password }]);
         toast.success("Temp password sent");
         setConfirmAction(null);
+        return;
+      }
+      if (type === "mfa-reset") {
+        await client.post(`/admin/employees/${row.id}/mfa-reset`);
+        toast.success("MFA cleared — admin must re-enroll on next sign-in");
+        setConfirmAction(null);
+        load();
       }
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Action failed");
@@ -472,7 +515,29 @@ export default function AdminEmployees() {
                       <Button size="sm" variant="ghost" onClick={() => setEditRow(r)} title="Edit user" aria-label={`Edit ${r.name}`} data-testid={`edit-emp-${r.id}`}>
                         <Pencil size={13} />
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => openAttendanceOverride(r)}
+                        title="Late arrival / attendance"
+                        aria-label={`Late arrival or attendance for ${r.name}`}
+                        data-testid={`att-override-emp-${r.id}`}
+                      >
+                        <CalendarDays size={13} />
+                      </Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmAction({ type: "regen", row: r })} title="Regenerate password" aria-label={`Regenerate password for ${r.name}`}><RotateCcw size={13} /></Button>
+                      {r.role === "admin" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setConfirmAction({ type: "mfa-reset", row: r })}
+                          title="Reset MFA"
+                          aria-label={`Reset MFA for ${r.name}`}
+                          data-testid={`mfa-reset-emp-${r.id}`}
+                        >
+                          <ShieldOff size={13} />
+                        </Button>
+                      )}
                       {r.status === "active" ? (
                         <Button size="sm" variant="ghost" onClick={() => setConfirmAction({ type: "deactivate", row: r })} title="Deactivate (soft delete)" aria-label={`Deactivate ${r.name}`}><UserX size={13} /></Button>
                       ) : (
@@ -543,14 +608,18 @@ export default function AdminEmployees() {
                 ? "Deactivate user?"
                 : confirmAction?.type === "delete"
                   ? "Delete user permanently?"
-                  : "Regenerate password?"}
+                  : confirmAction?.type === "mfa-reset"
+                    ? "Reset authenticator MFA?"
+                    : "Regenerate password?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmAction?.type === "deactivate"
                 ? `Deactivate ${confirmAction?.row?.name}? They cannot sign in; past records are preserved. You can reactivate later.`
                 : confirmAction?.type === "delete"
                   ? `Permanently delete ${confirmAction?.row?.name}? This removes the account. Meal history may retain orphaned IDs.`
-                  : `Regenerate temp password for ${confirmAction?.row?.name}?`}
+                  : confirmAction?.type === "mfa-reset"
+                    ? `Clear MFA for ${confirmAction?.row?.name}? Their sessions end and they must enroll a new authenticator on next sign-in.`
+                    : `Regenerate temp password for ${confirmAction?.row?.name}?`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -561,6 +630,66 @@ export default function AdminEmployees() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog open={Boolean(attOverrideRow)} onOpenChange={(open) => { if (!open) setAttOverrideRow(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Late arrival / attendance — {attOverrideRow?.name}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3" data-testid="admin-attendance-override-form">
+            <p className="text-sm text-muted-foreground">
+              Use Coming in when they should be in kitchen headcount (late after cutoff, weekend, or correction). Prefer this before they collect. Weekday plates-only → counter or self walk-in, not this screen.
+            </p>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium" htmlFor="att-override-date">Date</label>
+              <Input
+                id="att-override-date"
+                type="date"
+                value={attDate}
+                onChange={(e) => setAttDate(e.target.value)}
+                data-testid="att-override-date"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium" htmlFor="att-override-status">Status</label>
+              <select
+                id="att-override-status"
+                value={attStatus}
+                onChange={(e) => setAttStatus(e.target.value)}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                data-testid="att-override-status"
+                aria-label="Attendance status"
+              >
+                <option value="in">Coming in</option>
+                <option value="out">Not coming</option>
+              </select>
+            </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={attForce}
+                onChange={(e) => setAttForce(e.target.checked)}
+                data-testid="att-override-force"
+              />
+              <span>
+                Force override (required after cutoff, holidays, past dates, or when they already collected)
+              </span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setAttOverrideRow(null)}>Cancel</Button>
+            <Button
+              type="button"
+              disabled={attSaving || !attDate}
+              onClick={saveAttendanceOverride}
+              data-testid="att-override-submit"
+            >
+              {attSaving ? "Saving…" : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

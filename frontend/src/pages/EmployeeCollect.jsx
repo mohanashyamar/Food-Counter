@@ -37,8 +37,12 @@ export default function EmployeeCollect() {
       setResult({ ...data, meal });
       if (data.status === "ok") toast.success(data.message);
       else if (data.status === "duplicate") toast.error(data.message);
-      else if (data.status === "walkin_blocked") toast.error(data.message);
-      else if (data.status === "walkin_required") toast("Not marked in", { description: "Collect as a walk-in below." });
+      else if (data.status === "walkin_blocked") {
+        toast.error(data.message || "Walk-ins blocked — ask an admin to mark Coming in first.");
+      }
+      else if (data.status === "walkin_required") {
+        toast("Not on today's headcount", { description: "Collect as walk-in for plates only, or ask an admin to mark Coming in." });
+      }
       else toast.error(data.message);
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Collection failed");
@@ -129,11 +133,18 @@ export default function EmployeeCollect() {
             </div>
             {result.status === "walkin_required" && (
               <>
-                <p className="text-sm text-muted-foreground">You didn't mark yourself in for today. You can still collect as a walk-in.</p>
+                <p className="text-sm text-muted-foreground">
+                  You’re not on today’s kitchen headcount. Walk-in collects plates only — it does not add you to the declared count.
+                </p>
                 <Button className="w-full min-h-14" onClick={() => collect(result.meal, true)} disabled={busyMeal === result.meal} data-testid="collect-walkin-button">
                   <UserPlus size={16} className="mr-2" /> Collect as walk-in
                 </Button>
               </>
+            )}
+            {result.status === "walkin_blocked" && (
+              <p className="text-sm text-muted-foreground">
+                Ask an admin to mark you Coming in (late provision), then collect normally.
+              </p>
             )}
           </motion.div>
         )}

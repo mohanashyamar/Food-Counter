@@ -279,7 +279,7 @@ export default function CounterScan() {
           <div className="min-w-0">
             <h1 className="font-semibold tracking-tight">Counter</h1>
             <div className="text-xs text-primary-foreground/85">
-              {dateLabel} · {walkinsBlocked ? "Weekend: walk-ins blocked" : "Walk-ins allowed"}
+              {dateLabel} · {walkinsBlocked ? "Weekend: admin must mark Coming in first" : "Weekday: walk-ins = plates only"}
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -448,11 +448,16 @@ export default function CounterScan() {
                 {result.status === "walkin_required" && !walkinsBlocked && (
                   <Button className="w-full min-h-14" onClick={doWalkin} disabled={!!busyAction} data-testid="counter-confirm-walkin">
                     {busyAction === "walkin" ? <Loader2 size={16} className="mr-2 animate-spin" /> : <UserPlus size={16} className="mr-2" />}
-                    Add walk-in & collect
+                    Add walk-in & collect (plates only)
                   </Button>
                 )}
+                {result.status === "walkin_blocked" && (
+                  <div className="text-xs text-muted-foreground">
+                    Walk-ins aren’t allowed on weekends. Ask an admin to mark Coming in (late provision), then collect normally.
+                  </div>
+                )}
                 {result.status === "walkin_required" && walkinsBlocked && (
-                  <div className="text-xs text-destructive font-medium">Walk-ins are not allowed on Saturday or Sunday.</div>
+                  <div className="text-xs text-destructive font-medium">Walk-ins are not allowed on Saturday or Sunday. Admin must mark Coming in first.</div>
                 )}
               </motion.div>
             )}

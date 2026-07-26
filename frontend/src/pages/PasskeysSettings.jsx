@@ -24,13 +24,16 @@ import { useWebauthnCredentials, useWebauthnStatus, useInvalidateWebauthn } from
 const PASSKEY_WAIT_TIMEOUT_MS = 60_000;
 
 export default function PasskeysSettings() {
-  const { user, enrollPasskey, revokePasskey } = useAuth();
+  const { user, enrollPasskey, revokePasskey, regenerateMfaRecoveryCodes } = useAuth();
   const [deviceLabel, setDeviceLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState(null);
+  const [recoveryCodes, setRecoveryCodes] = useState(null);
+  const [recoverySaved, setRecoverySaved] = useState(false);
   const abortRef = useRef(null);
   const isCounter = user?.role === "counter";
+  const isAdmin = user?.role === "admin";
   const { data: status, isLoading: statusLoading } = useWebauthnStatus();
   const enabled = Boolean(status?.enabled);
   const { data: creds = [], isLoading: credsLoading } = useWebauthnCredentials(enabled);
@@ -93,12 +96,69 @@ export default function PasskeysSettings() {
     }
   };
 
+  const handleRegenRecovery = async () => {
+    setBusy(true);
+    try {
+      const data = await regenerateMfaRecoveryCodes();
+      setRecoveryCodes(Array.isArray(data.recovery_codes) ? data.recovery_codes : []);
+      setRecoverySaved(false);
+      toast.success("New recovery codes generated — save them now");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not regenerate recovery codes");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="max-w-md mx-auto px-4 py-6 lg:max-w-xl lg:py-10" data-testid="passkeys-settings-page">
-      <h1 className="font-semibold mb-1">Passkeys</h1>
+      <h1 className="font-semibold mb-1">Security</h1>
       <p className="text-sm text-muted-foreground mb-6">
-        Sign in with fingerprint or Face ID after you enroll a device. Email and password always remain available.
+        Passkeys and authenticator recovery for your account.
       </p>
+
+      {isAdmin && (
+        <Card className="mb-4" data-testid="mfa-recovery-card">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Authenticator recovery codes</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Generate a fresh set of one-time codes. Previous codes stop working immediately.
+            </p>
+            {recoveryCodes ? (
+              <>
+                <ul className="grid grid-cols-2 gap-2 font-mono text-sm">
+                  {recoveryCodes.map((code) => (
+                    <li key={code} className="rounded-md border bg-muted/40 px-2 py-1.5 text-center">{code}</li>
+                  ))}
+                </ul>
+                <label className="flex items-start gap-2 text-sm text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={recoverySaved}
+                    onChange={(e) => setRecoverySaved(e.target.checked)}
+                  />
+                  <span>I saved these recovery codes</span>
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!recoverySaved}
+                  onClick={() => setRecoveryCodes(null)}
+                >
+                  Done
+                </Button>
+              </>
+            ) : (
+              <Button type="button" variant="outline" disabled={busy} onClick={handleRegenRecovery} data-testid="mfa-regen-recovery">
+                Regenerate recovery codes
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {loading ? (
         <div className="space-y-4" aria-busy="true">

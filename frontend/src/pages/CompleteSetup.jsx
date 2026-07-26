@@ -10,6 +10,7 @@ import { useAuth } from "../lib/auth";
 import { toast } from "sonner";
 import { completeSetupSchema } from "../lib/schemas/auth";
 import { ShieldCheck } from "lucide-react";
+import { resolvePostAuthPath } from "../lib/roleHome";
 
 export default function CompleteSetupPage() {
   const { user, bootstrapped, loading: authLoading, completeSetup, logout } = useAuth();
@@ -40,13 +41,18 @@ export default function CompleteSetupPage() {
   const submit = form.handleSubmit(async (values) => {
     setLoading(true);
     try {
-      await completeSetup({
+      const data = await completeSetup({
         email: values.email,
         new_password: values.new_password,
         name: (values.name || "").trim() || undefined,
       });
-      toast.success("Admin account ready");
-      nav("/admin", { replace: true });
+      toast.success(
+        data.mfa_enrollment_required
+          ? "Admin account ready — set up authenticator MFA next"
+          : "Admin account ready",
+      );
+      const path = resolvePostAuthPath(data);
+      nav(path || "/login", { replace: true });
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Setup failed — sign in with admin / admin and try again");
     } finally {

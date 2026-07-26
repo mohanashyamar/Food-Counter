@@ -22,7 +22,6 @@ export default function BulkRegisterDialog({ onDone }) {
       start: "",
       end: "",
       excludeHolidays: true,
-      includeWeekends: false,
     },
   });
 
@@ -34,7 +33,6 @@ export default function BulkRegisterDialog({ onDone }) {
           start: format(base, "yyyy-MM-dd"),
           end: format(addDays(base, 4), "yyyy-MM-dd"),
           excludeHolidays: true,
-          includeWeekends: false,
         });
       })
       .catch(() => {});
@@ -47,7 +45,6 @@ export default function BulkRegisterDialog({ onDone }) {
         start_date: values.start,
         end_date: values.end,
         exclude_holidays: values.excludeHolidays,
-        include_weekends: values.includeWeekends,
       });
       toast.success(`Marked in for ${data.created} day${data.created === 1 ? "" : "s"}${data.skipped?.length ? ` (${data.skipped.length} skipped)` : ""}`);
       setOpen(false);
@@ -93,12 +90,7 @@ export default function BulkRegisterDialog({ onDone }) {
                   <span className="text-sm">Skip holidays</span>
                 </label>
               )} />
-              <FormField control={form.control} name="includeWeekends" render={({ field }) => (
-                <label className="flex items-center gap-2">
-                  <Checkbox checked={field.value} onCheckedChange={(v) => field.onChange(!!v)} data-testid="bulk-include-saturday" />
-                  <span className="text-sm">Include Saturday</span>
-                </label>
-              )} />
+              <p className="text-xs text-muted-foreground">Saturdays and Sundays are always skipped.</p>
             </div>
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>

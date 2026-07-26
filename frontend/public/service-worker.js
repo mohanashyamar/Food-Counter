@@ -3,11 +3,19 @@
  * This app is inherently online-only (live cutoffs, live headcounts), so this
  * worker does not cache or serve API responses (/api/*) — only enables
  * install-to-home-screen and instant repeat loads of the static shell.
- * Network failures fall through to the browser's normal offline error,
- * intentionally, rather than showing stale meal/registration data.
+ * Navigation offline falls back to /offline.html (honest "needs network" page).
+ * Updates wait for an explicit SKIP_WAITING message from the client UI.
  */
-const CACHE_NAME = "meal-register-shell-v1";
-const SHELL_ASSETS = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE_NAME = "meal-register-shell-v2";
+const SHELL_ASSETS = [
+  "/",
+  "/offline.html",
+  "/manifest.json",
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+  "/icons/icon-512-maskable.png",
+  "/icons/apple-touch-icon.png",
+];
 
 const normalizeNotificationUrl = (raw) => {
   if (!raw || typeof raw !== "string") return "/";
@@ -21,9 +29,7 @@ const normalizeNotificationUrl = (raw) => {
 };
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
-  );
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)));
 });
 
 self.addEventListener("activate", (event) => {
@@ -35,12 +41,20 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/api/")) return; // never intercept live API calls
+  if (url.pathname.startsWith("/api/")) return;
+
+  const isNavigate = request.mode === "navigate";
 
   event.respondWith(
     caches.match(request).then((cached) => {
@@ -52,7 +66,14 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(async () => {
+          if (cached) return cached;
+          if (isNavigate) {
+            const offline = await caches.match("/offline.html");
+            if (offline) return offline;
+          }
+          throw new Error("offline");
+        });
       return cached || network;
     })
   );

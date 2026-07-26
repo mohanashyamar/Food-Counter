@@ -67,5 +67,19 @@ def create_reset_token(user_id: str) -> tuple[str, str]:
     return jwt.encode(payload, JWT_SECRET, algorithm=ALGO), jti
 
 
+def create_mfa_reset_token(user_id: str) -> tuple[str, str]:
+    """Return (jwt, jti) for admin authenticator reset (email recovery)."""
+    now = datetime.now(timezone.utc)
+    jti = str(uuid.uuid4())
+    payload = {
+        "sub": user_id,
+        "typ": "mfa_reset",
+        "jti": jti,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=2)).timestamp()),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=ALGO), jti
+
+
 def decode_reset_token(token: str) -> dict:
     return jwt.decode(token, JWT_SECRET, algorithms=[ALGO])

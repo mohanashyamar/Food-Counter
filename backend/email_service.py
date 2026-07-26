@@ -18,7 +18,7 @@ import settings_service
 
 log = logging.getLogger("email_service")
 
-SENSITIVE_KINDS = frozenset({"temp_password", "password_reset"})
+SENSITIVE_KINDS = frozenset({"temp_password", "password_reset", "mfa_reset"})
 
 
 def _escape(value: str) -> str:
@@ -108,6 +108,21 @@ def send_reset_email(to: str, name: str, reset_link: str) -> dict:
     return send_email(to, subject, html_body, kind="password_reset")
 
 
+def send_mfa_reset_email(to: str, name: str, reset_link: str) -> dict:
+    safe_name = _escape(name)
+    safe_link = _escape(reset_link)
+    subject = "Reset your Meal Register authenticator"
+    html_body = f"""
+    <div style="font-family:'IBM Plex Sans',system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#003763;">Authenticator reset</h2>
+      <p style="color:#4A4A4A;line-height:1.5;">Hi {safe_name}, use the link below to disable MFA and enroll a new authenticator. This link expires in 2 hours.</p>
+      <p><a href="{safe_link}" style="background:#003763;color:#EAEAEA;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Reset authenticator</a></p>
+      <p style="color:#4A4A4A;font-size:12px;">Or copy this link:<br/><code>{safe_link}</code></p>
+    </div>
+    """
+    return send_email(to, subject, html_body, kind="mfa_reset")
+
+
 def send_cutoff_reminder(to: str, name: str, meal_name: str, cutoff: str) -> dict:
     cfg = settings_service.get()
     safe_name = _escape(name)
@@ -123,6 +138,40 @@ def send_cutoff_reminder(to: str, name: str, meal_name: str, cutoff: str) -> dic
     </div>
     """
     return send_email(to, subject, html_body, kind="cutoff_reminder")
+
+
+def send_late_arrival_request(
+    to: str,
+    employee_name: str,
+    employee_code: str,
+    request_date: str,
+    reason: str = "",
+) -> dict:
+    """Notify an admin that an employee requested late Coming-in provision."""
+    cfg = settings_service.get()
+    safe_name = _escape(employee_name)
+    safe_code = _escape(employee_code or "—")
+    safe_date = _escape(request_date)
+    safe_reason = _escape(reason.strip()) if reason and reason.strip() else ""
+    safe_link = _escape(f"{cfg.app_base_url.rstrip('/')}/admin")
+    subject = f"Late arrival request — {employee_name}"
+    reason_block = (
+        f'<p style="color:#4A4A4A;">Reason: <b>{safe_reason}</b></p>'
+        if safe_reason
+        else ""
+    )
+    html_body = f"""
+    <div style="font-family:'IBM Plex Sans',system-ui,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <h2 style="margin:0 0 8px;color:#003763;">Late arrival request</h2>
+      <p style="color:#4A4A4A;line-height:1.5;">
+        <b>{safe_name}</b> ({safe_code}) asked to be marked Coming in for <b>{safe_date}</b>
+        so they count toward kitchen headcount.
+      </p>
+      {reason_block}
+      <p><a href="{safe_link}" style="background:#82BC00;color:#000000;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;">Open Admin Dashboard</a></p>
+    </div>
+    """
+    return send_email(to, subject, html_body, kind="late_arrival_request")
 
 
 def send_test_email(to: str) -> dict:
