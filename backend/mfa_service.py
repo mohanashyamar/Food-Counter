@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 from typing import List, Tuple
@@ -15,10 +16,26 @@ from secrets_provider import get_secret
 
 RECOVERY_CODE_COUNT = 8
 ISSUER = "MealRegister"
+log = logging.getLogger("mfa_service")
 
 
 def _fernet() -> Fernet:
-    raw = get_secret("MFA_FERNET_KEY") or get_secret("JWT_SECRET") or os.environ.get("JWT_SECRET", "")
+    raw = (get_secret("MFA_FERNET_KEY") or "").strip()
+    if not raw:
+        if os.environ.get("ENVIRONMENT", "development").lower() == "production":
+            raise RuntimeError(
+                "MFA_FERNET_KEY must be set in production "
+                "(independent of JWT_SECRET). Generate with: "
+                'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+            )
+        raw = (get_secret("JWT_SECRET") or os.environ.get("JWT_SECRET", "")).strip()
+        if raw:
+            log.warning(
+                "MFA_FERNET_KEY unset; deriving at-rest encryption key from JWT_SECRET. "
+                "Set MFA_FERNET_KEY to an independent secret before production."
+            )
+    if not raw:
+        raise RuntimeError("MFA_FERNET_KEY (or JWT_SECRET in non-production) is required")
     digest = hashlib.sha256(raw.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

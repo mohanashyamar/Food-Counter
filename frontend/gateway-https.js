@@ -89,7 +89,7 @@ const sendFile = (res, filePath) => {
       "Referrer-Policy": "strict-origin-when-cross-origin",
       "X-Frame-Options": "DENY",
       "Content-Security-Policy":
-        "default-src 'self'; script-src 'self' https://assets.emergent.sh; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://ap.emergent.sh; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; publickey-credentials-get=(self); publickey-credentials-create=(self)",
+        "default-src 'self'; script-src 'self' https://assets.emergent.sh https://ap.emergent.sh; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://ap.emergent.sh; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; publickey-credentials-get=(self); publickey-credentials-create=(self)",
     };
     if (isHtml) {
       headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
@@ -125,6 +125,7 @@ const tls = {
 };
 
 const lanIp = readLanIpv4();
+const lanHost = `${lanIp}.nip.io`;
 const httpsServer = https.createServer(tls, handleAppRequest);
 
 httpsServer.on("error", (err) => {
@@ -133,8 +134,10 @@ httpsServer.on("error", (err) => {
 });
 
 httpsServer.listen(PORT, "0.0.0.0", () => {
-  console.log(`HTTPS SPA gateway on https://${lanIp}:${PORT} (also https://localhost:${PORT})`);
+  console.log(`HTTPS SPA gateway on https://${lanHost}:${PORT}`);
+  console.log(`Also: https://${lanIp}:${PORT} and https://localhost:${PORT}`);
   console.log(`API proxy → ${API_TARGET}`);
+  console.log("Passkeys / biometrics: use the .nip.io URL (valid WebAuthn RP ID).");
   console.log("On Android Chrome: ⋮ → Install app (after trusting the mkcert CA below).");
 });
 
@@ -156,6 +159,42 @@ if (fs.existsSync(ROOT_CA_FILE)) {
     return true;
   };
   const caPem = fs.readFileSync(ROOT_CA_FILE);
+  const installHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Install mkcert CA</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+    code { background: #f3f4f6; padding: 0.1rem 0.35rem; border-radius: 4px; word-break: break-all; }
+    a.btn { display: inline-block; margin: 0.5rem 0.5rem 0.5rem 0; padding: 0.75rem 1rem; background: #003763; color: #fff; text-decoration: none; border-radius: 6px; }
+    .warn { background: #fff7ed; border-left: 4px solid #ea580c; padding: 0.75rem 1rem; margin: 1rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Trust this development CA</h1>
+  <p class="warn"><strong>Must be a CA certificate</strong> — not “VPN &amp; app user certificate”. Chrome only trusts CA installs for HTTPS.</p>
+  <p>
+    <a class="btn" href="/rootCA.crt">Download CA (.crt)</a>
+    <a class="btn" href="/rootCA.pem">Download CA (.pem)</a>
+  </p>
+  <h2>Android</h2>
+  <ol>
+    <li>Download the <strong>.crt</strong> file above.</li>
+    <li>Settings → Security → Encryption &amp; credentials → <strong>Install a certificate</strong> → <strong>CA certificate</strong>.</li>
+    <li>Confirm the warning, select the downloaded file, name it <code>mkcert</code>.</li>
+    <li>Open <a href="https://${lanHost}:${PORT}/">https://${lanHost}:${PORT}/</a> (not port 3010).</li>
+  </ol>
+  <h2>iPhone</h2>
+  <ol>
+    <li>Download in Safari, then Settings → Profile Downloaded → Install.</li>
+    <li>Settings → General → About → <strong>Certificate Trust Settings</strong> → enable mkcert.</li>
+    <li>Open <a href="https://${lanHost}:${PORT}/">https://${lanHost}:${PORT}/</a>.</li>
+  </ol>
+  <p>Still “Not secure”? You are on HTTP, or the cert was installed as VPN/user (reinstall as <strong>CA</strong>), or iOS trust toggle is off.</p>
+</body>
+</html>`;
   const caServer = http.createServer((req, res) => {
     const clientIp = req.socket.remoteAddress || "unknown";
     if (!allowCaDownload(clientIp)) {
@@ -164,10 +203,20 @@ if (fs.existsSync(ROOT_CA_FILE)) {
       return;
     }
     const urlPath = (req.url || "/").split("?")[0];
-    if (req.method === "GET" && (urlPath === "/" || urlPath === "/rootCA.pem")) {
+    if (req.method === "GET" && urlPath === "/") {
       res.writeHead(200, {
-        "Content-Type": "application/x-pem-file",
-        "Content-Disposition": 'attachment; filename="mkcert-rootCA.pem"',
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        Connection: "close",
+      });
+      res.end(installHtml);
+      return;
+    }
+    if (req.method === "GET" && (urlPath === "/rootCA.pem" || urlPath === "/rootCA.crt")) {
+      const asCrt = urlPath.endsWith(".crt");
+      res.writeHead(200, {
+        "Content-Type": asCrt ? "application/x-x509-ca-cert" : "application/x-pem-file",
+        "Content-Disposition": `attachment; filename="mkcert-rootCA.${asCrt ? "crt" : "pem"}"`,
         "Content-Length": String(caPem.length),
         Connection: "close",
         "Cache-Control": "no-store",
@@ -176,16 +225,16 @@ if (fs.existsSync(ROOT_CA_FILE)) {
       return;
     }
     res.writeHead(404, { Connection: "close" });
-    res.end("Not found. Use /rootCA.pem");
+    res.end("Not found. Open / for install steps.");
   });
   caServer.listen(CA_PORT, "0.0.0.0", () => {
     console.log("");
     console.log("Trust this CA on your phone (one-time):");
-    console.log(`  1. On phone Wi‑Fi, open http://${lanIp}:${CA_PORT}/rootCA.pem`);
-    console.log("  2. Android: Settings → Security → Install a certificate → CA certificate");
-    console.log("  3. iOS: open the file → Settings → Profile Downloaded → Install, then");
-    console.log("     Settings → General → About → Certificate Trust Settings → enable mkcert");
-    console.log(`  4. Then open https://${lanIp}:${PORT}`);
+    console.log(`  1. On phone Wi‑Fi, open http://${lanIp}:${CA_PORT}/`);
+    console.log("  2. Android: download .crt → Install a certificate → CA certificate (not VPN/user)");
+    console.log("  3. iOS: install profile, then Certificate Trust Settings → enable mkcert");
+    console.log(`  4. Then open https://${lanHost}:${PORT}  (required for Face ID / fingerprint)`);
+    console.log(`     Do not use http://${lanIp}:3010 — browsers block biometrics there.`);
   });
 } else {
   console.warn(`No ${ROOT_CA_FILE} — phone will show a certificate warning until you re-run setup:lan-https`);

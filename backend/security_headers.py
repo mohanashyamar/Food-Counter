@@ -1,13 +1,16 @@
 """HTTP security headers middleware."""
 from __future__ import annotations
 
+import logging
 import os
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+log = logging.getLogger("security_headers")
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
+_IS_PRODUCTION = os.environ.get("ENVIRONMENT", "development").lower() == "production"
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -22,7 +25,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=(), "
             "publickey-credentials-get=(self), publickey-credentials-create=(self)",
         )
-        if COOKIE_SECURE:
+        emit_hsts = COOKIE_SECURE or _IS_PRODUCTION
+        if _IS_PRODUCTION and not COOKIE_SECURE:
+            log.error(
+                "ENVIRONMENT=production but COOKIE_SECURE is not true; "
+                "emitting HSTS anyway as defense-in-depth"
+            )
+        if emit_hsts:
             response.headers.setdefault(
                 "Strict-Transport-Security",
                 "max-age=31536000; includeSubDomains",

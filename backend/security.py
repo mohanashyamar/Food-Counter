@@ -1,19 +1,16 @@
-"""JWT, password hashing, and QR token helpers."""
+"""JWT and password hashing helpers."""
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 
 import jwt
 from passlib.context import CryptContext
 
 ALGO = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # 12 hours
-QR_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 MIN_PASSWORD_LENGTH = 8
 
 # Known insecure defaults that must never be used outside explicit local dev.
 _INSECURE_JWT_SECRET = "dev-secret"
-_INSECURE_QR_SECRET = "qr-dev-secret"
 
 
 def _load_secret(name: str, insecure_default: str) -> str:
@@ -31,7 +28,7 @@ def _load_secret(name: str, insecure_default: str) -> str:
             f"(e.g. `python -c \"import secrets; print(secrets.token_urlsafe(48))\"`) "
             f"and set it in the environment. For local dev only, set ALLOW_INSECURE_SECRETS=true."
         )
-    if value in (_INSECURE_JWT_SECRET, _INSECURE_QR_SECRET):
+    if value in (_INSECURE_JWT_SECRET,):
         raise RuntimeError(
             f"{name} is set to a known insecure default. Use a unique strong secret per environment."
         )
@@ -41,7 +38,6 @@ def _load_secret(name: str, insecure_default: str) -> str:
 
 
 JWT_SECRET = _load_secret("JWT_SECRET", _INSECURE_JWT_SECRET)
-QR_SECRET = _load_secret("QR_SECRET", _INSECURE_QR_SECRET)
 
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -57,47 +53,18 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(sub: str, role: str, extra: Optional[dict] = None) -> str:
+def create_reset_token(user_id: str) -> tuple[str, str]:
+    """Return (jwt, jti). Caller must persist jti for single-use enforcement."""
     now = datetime.now(timezone.utc)
-    payload = {
-        "sub": sub,
-        "role": role,
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)).timestamp()),
-    }
-    if extra:
-        payload.update(extra)
-    return jwt.encode(payload, JWT_SECRET, algorithm=ALGO)
-
-
-def decode_access_token(token: str) -> dict:
-    return jwt.decode(token, JWT_SECRET, algorithms=[ALGO])
-
-
-def create_qr_token(employee_id: str) -> str:
-    now = datetime.now(timezone.utc)
-    payload = {
-        "sub": employee_id,
-        "typ": "qr",
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=QR_TOKEN_EXPIRE_MINUTES)).timestamp()),
-    }
-    return jwt.encode(payload, QR_SECRET, algorithm=ALGO)
-
-
-def decode_qr_token(token: str) -> dict:
-    return jwt.decode(token, QR_SECRET, algorithms=[ALGO])
-
-
-def create_reset_token(user_id: str) -> str:
-    now = datetime.now(timezone.utc)
+    jti = str(uuid.uuid4())
     payload = {
         "sub": user_id,
         "typ": "reset",
+        "jti": jti,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=2)).timestamp()),
     }
-    return jwt.encode(payload, JWT_SECRET, algorithm=ALGO)
+    return jwt.encode(payload, JWT_SECRET, algorithm=ALGO), jti
 
 
 def decode_reset_token(token: str) -> dict:

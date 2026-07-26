@@ -73,7 +73,7 @@ def test_sendgrid():
 # 2. QR JWT sign + verify + tamper
 # ------------------------------------------------------------------
 def test_qr_jwt():
-    secret = os.environ.get("QR_SECRET", "dev")
+    secret = os.environ.get("JWT_SECRET", "dev-secret-for-tests")
     emp_id = "emp-123"
     payload = {"sub": emp_id, "typ": "qr", "iat": int(datetime.utcnow().timestamp())}
     token = jwt.encode(payload, secret, algorithm="HS256")

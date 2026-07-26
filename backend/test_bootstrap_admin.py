@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 
 os.environ.setdefault("ALLOW_INSECURE_SECRETS", "true")
 os.environ.setdefault("JWT_SECRET", "test-jwt-secret-xxxxxxxx")
-os.environ.setdefault("QR_SECRET", "test-qr-secret-xxxxxxxxx")
+os.environ.setdefault("MFA_FERNET_KEY", "test-mfa-fernet-key-xxxxx")
 
 import pytest
 

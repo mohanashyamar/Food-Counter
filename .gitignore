@@ -52,6 +52,7 @@ __pycache__/
 *pyc*
 venv/
 .venv/
+backend/.reqs_run.txt
 
 # Development tools
 chainlit.md

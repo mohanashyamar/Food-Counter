@@ -20,13 +20,14 @@ def test_collect_errors_when_production_insecure(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("APP_BASE_URL", "http://example.com")
     monkeypatch.setenv("SEED_DEMO_DATA", "true")
     monkeypatch.setenv("JWT_SECRET", "short")
-    monkeypatch.setenv("QR_SECRET", "short")
+    monkeypatch.setenv("MFA_FERNET_KEY", "short")
     errors = pc.collect_production_config_errors()
     assert any("COOKIE_SECURE" in e for e in errors)
     assert any("TRUST_PROXY" in e for e in errors)
     assert any("CORS_ORIGINS" in e for e in errors)
     assert any("APP_BASE_URL" in e for e in errors)
     assert any("SEED_DEMO_DATA" in e for e in errors)
+    assert any("MFA_FERNET_KEY" in e for e in errors)
 
 
 def test_assert_ok_when_production_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,7 +39,7 @@ def test_assert_ok_when_production_configured(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("SEED_DEMO_DATA", "false")
     monkeypatch.setenv("ALLOW_INSECURE_SECRETS", "false")
     monkeypatch.setenv("JWT_SECRET", "x" * 32)
-    monkeypatch.setenv("QR_SECRET", "y" * 32)
+    monkeypatch.setenv("MFA_FERNET_KEY", "z" * 32)
     monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
     assert pc.collect_production_config_errors() == []
     pc.assert_production_config()
@@ -52,7 +53,21 @@ def test_app_base_url_must_appear_in_cors(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
     monkeypatch.setenv("SEED_DEMO_DATA", "false")
     monkeypatch.setenv("JWT_SECRET", "x" * 32)
-    monkeypatch.setenv("QR_SECRET", "y" * 32)
+    monkeypatch.setenv("MFA_FERNET_KEY", "z" * 32)
     monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
     errors = pc.collect_production_config_errors()
     assert any("APP_BASE_URL host must appear in CORS_ORIGINS" in e for e in errors)
+
+
+def test_mfa_fernet_key_required_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    monkeypatch.setenv("CORS_ORIGINS", "https://meals.example.com")
+    monkeypatch.setenv("APP_BASE_URL", "https://meals.example.com")
+    monkeypatch.setenv("SEED_DEMO_DATA", "false")
+    monkeypatch.setenv("JWT_SECRET", "x" * 32)
+    monkeypatch.delenv("MFA_FERNET_KEY", raising=False)
+    monkeypatch.setenv("WEBAUTHN_ENABLED", "false")
+    errors = pc.collect_production_config_errors()
+    assert any("MFA_FERNET_KEY" in e for e in errors)

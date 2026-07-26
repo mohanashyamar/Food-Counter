@@ -50,7 +50,7 @@ const sendFile = (res, filePath) => {
       "Referrer-Policy": "strict-origin-when-cross-origin",
       "X-Frame-Options": "DENY",
       "Content-Security-Policy":
-        "default-src 'self'; script-src 'self' https://assets.emergent.sh; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://ap.emergent.sh; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; publickey-credentials-get=(self); publickey-credentials-create=(self)",
+        "default-src 'self'; script-src 'self' https://assets.emergent.sh https://ap.emergent.sh; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://ap.emergent.sh; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; publickey-credentials-get=(self); publickey-credentials-create=(self)",
     };
     // Always revalidate HTML so a rebuild cannot leave the browser on a missing main.*.js hash.
     if (isHtml) {

@@ -37,11 +37,14 @@ def collect_production_config_errors() -> List[str]:
     if os.environ.get("ALLOW_INSECURE_SECRETS", "").lower() == "true":
         errors.append("ALLOW_INSECURE_SECRETS must not be true in production")
     jwt_secret = (os.environ.get("JWT_SECRET") or "").strip()
-    qr_secret = (os.environ.get("QR_SECRET") or "").strip()
+    mfa_fernet = (os.environ.get("MFA_FERNET_KEY") or "").strip()
     if not jwt_secret or len(jwt_secret) < 16:
         errors.append("JWT_SECRET must be set to a strong secret (16+ chars)")
-    if not qr_secret or len(qr_secret) < 16:
-        errors.append("QR_SECRET must be set to a strong secret (16+ chars)")
+    if not mfa_fernet or len(mfa_fernet) < 16:
+        errors.append(
+            "MFA_FERNET_KEY must be set to a strong secret (16+ chars), "
+            "independent of JWT_SECRET"
+        )
     if os.environ.get("WEBAUTHN_ENABLED", "false").lower() in {"1", "true", "yes", "on"}:
         origin = (os.environ.get("WEBAUTHN_ORIGIN") or "").strip()
         rp_id = (os.environ.get("WEBAUTHN_RP_ID") or "").strip()

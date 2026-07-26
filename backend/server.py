@@ -50,7 +50,7 @@ from models import (AdminSettingsPatchIn, AdminTestEmailIn, AttendanceCutoffUpda
 from mongo_client import create_mongo_client, get_db_name
 from production_config import assert_production_config
 from push_service import push_configured, send_push, vapid_public_key
-from rate_limit import rate_limit
+from rate_limit import configure as configure_rate_limit, rate_limit
 from reports import generate_excel, generate_pdf
 from secrets_provider import get_secret
 from security import (MIN_PASSWORD_LENGTH, create_reset_token,
@@ -74,7 +74,7 @@ checkins_col = db.checkins
 holidays_col = db.holidays
 config_col = db.meal_config  # single doc: attendance cutoff + meal labels
 audit_col = db.audit_logs
-password_resets_col = db.password_resets  # for tracking
+password_resets_col = db.password_resets  # single-use reset token jti tracking
 emails_col = db.email_log  # persistent record of email attempts
 push_subs_col = db.push_subscriptions
 reminders_sent_col = db.reminders_sent  # dedup marker: one row per (date, meal) reminder batch
@@ -82,9 +82,11 @@ sessions_col = db.sessions
 webauthn_credentials_col = db.webauthn_credentials
 webauthn_challenges_col = db.webauthn_challenges
 app_settings_col = db.app_settings
+rate_limit_hits_col = db.rate_limit_hits
 session_service.init_sessions(sessions_col)
 webauthn_service.init_webauthn(webauthn_credentials_col, webauthn_challenges_col)
 settings_service.init_settings(app_settings_col)
+configure_rate_limit(rate_limit_hits_col)
 
 EMAIL_LOG_TTL_SECONDS = 60 * 60 * 24 * 90  # 90 days
 _SCHEDULER_TZ = ZoneInfo(os.environ.get("BUSINESS_TZ", "Asia/Kolkata"))
@@ -342,6 +344,23 @@ async def _startup():
     await checkins_col.create_index([("employee_id", 1), ("date", 1), ("meal", 1)], unique=True)
     await holidays_col.create_index("date", unique=True)
     await emails_col.create_index("created_at", expireAfterSeconds=EMAIL_LOG_TTL_SECONDS)
+    # Scrub legacy email-log rows that stored reset tokens / temp passwords in html.
+    await emails_col.update_many(
+        {
+            "$or": [
+                {"kind": {"$in": ["temp_password", "password_reset"]}},
+                {"subject": "Reset your Meal Register password"},
+                {"subject": "Welcome to Meal Register \u2014 your temporary password"},
+            ],
+            "html": {"$ne": None},
+        },
+        {"$set": {"html": None, "html_redacted": True}},
+    )
+    await password_resets_col.create_index("jti", unique=True, sparse=True)
+    await password_resets_col.create_index(
+        "created_at", expireAfterSeconds=60 * 60 * 48
+    )
+    await rate_limit_hits_col.create_index("expires_at", expireAfterSeconds=0)
     await push_subs_col.create_index("endpoint", unique=True)
     await push_subs_col.create_index("employee_id")
     await reminders_sent_col.create_index([("date", 1), ("meal", 1)], unique=True)
@@ -525,10 +544,22 @@ async def change_password(body: ChangePasswordIn, response: Response, user=Depen
 async def forgot_password(body: ForgotPasswordIn, background: BackgroundTasks):
     u = await users_col.find_one({"email": body.email.lower()})
     if u:
-        token = create_reset_token(u["id"])
+        token, jti = create_reset_token(u["id"])
         link = f"{get_secret('APP_BASE_URL', os.environ.get('APP_BASE_URL'))}/reset-password?token={token}"
         background.add_task(_dispatch_email, send_reset_email, u["email"], u["name"], link)
-        await password_resets_col.insert_one({"user_id": u["id"], "created_at": _iso(_now())})
+        now = _now()
+        await password_resets_col.update_many(
+            {"user_id": u["id"], "used": {"$ne": True}},
+            {"$set": {"used": True, "invalidated_at": _iso(now)}},
+        )
+        await password_resets_col.insert_one(
+            {
+                "jti": jti,
+                "user_id": u["id"],
+                "used": False,
+                "created_at": now,
+            }
+        )
     return {"ok": True}
 
 
@@ -538,7 +569,14 @@ async def reset_password(body: ResetPasswordIn, response: Response):
         payload = decode_reset_token(body.token)
     except jwt.PyJWTError:
         raise HTTPException(400, "Invalid or expired token")
-    if payload.get("typ") != "reset":
+    if payload.get("typ") != "reset" or not payload.get("jti"):
+        raise HTTPException(400, "Invalid or expired token")
+    consumed = await password_resets_col.find_one_and_update(
+        {"jti": payload["jti"], "used": {"$ne": True}},
+        {"$set": {"used": True, "used_at": _iso(_now())}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not consumed:
         raise HTTPException(400, "Invalid or expired token")
     u = await users_col.find_one({"id": payload["sub"]})
     if not u:
@@ -653,12 +691,17 @@ async def webauthn_status():
 
 
 @api.post("/auth/webauthn/register/options", dependencies=[Depends(require_csrf)])
-async def webauthn_register_options(user=Depends(current_user)):
+async def webauthn_register_options(
+    user=Depends(require_roles("employee", "admin", "counter")),
+):
     return await webauthn_service.begin_registration(user)
 
 
 @api.post("/auth/webauthn/register/verify", dependencies=[Depends(require_csrf)])
-async def webauthn_register_verify(body: WebAuthnRegisterVerifyIn, user=Depends(current_user)):
+async def webauthn_register_verify(
+    body: WebAuthnRegisterVerifyIn,
+    user=Depends(require_roles("employee", "admin", "counter")),
+):
     result = await webauthn_service.finish_registration(
         user,
         challenge_id=body.challenge_id,
@@ -675,7 +718,9 @@ async def webauthn_register_verify(body: WebAuthnRegisterVerifyIn, user=Depends(
 
 
 @api.get("/auth/webauthn/credentials")
-async def webauthn_list_credentials(user=Depends(current_user)):
+async def webauthn_list_credentials(
+    user=Depends(require_roles("employee", "admin", "counter")),
+):
     webauthn_service.require_enabled()
     creds = await webauthn_service.list_active_credentials(user["id"])
     return [
@@ -691,7 +736,10 @@ async def webauthn_list_credentials(user=Depends(current_user)):
 
 
 @api.delete("/auth/webauthn/credentials/{credential_id}", dependencies=[Depends(require_csrf)])
-async def webauthn_revoke_credential(credential_id: str, user=Depends(current_user)):
+async def webauthn_revoke_credential(
+    credential_id: str,
+    user=Depends(require_roles("employee", "admin", "counter")),
+):
     ok = await webauthn_service.revoke_credential(user["id"], credential_id)
     if not ok:
         raise HTTPException(404, "Passkey not found")
@@ -750,7 +798,10 @@ async def get_attendance_config(user=Depends(current_user)):
     return {"attendance_cutoff": await _get_attendance_cutoff_str()}
 
 
-@api.patch("/admin/attendance-config")
+@api.patch(
+    "/admin/attendance-config",
+    dependencies=[Depends(rate_limit("admin-attendance-config", max_requests=30))],
+)
 async def update_attendance_cutoff(body: AttendanceCutoffUpdate, user=Depends(require_roles("admin"))):
     try:
         hh, mm = body.cutoff_time.split(":")
@@ -778,7 +829,10 @@ async def list_holidays(
     return docs
 
 
-@api.post("/admin/holidays")
+@api.post(
+    "/admin/holidays",
+    dependencies=[Depends(rate_limit("admin-holidays", max_requests=30))],
+)
 async def add_holiday(body: HolidayIn, user=Depends(require_roles("admin"))):
     try:
         date.fromisoformat(body.date)
@@ -793,7 +847,10 @@ async def add_holiday(body: HolidayIn, user=Depends(require_roles("admin"))):
     return {"id": hid, "date": body.date, "reason": body.reason or ""}
 
 
-@api.delete("/admin/holidays/{holiday_id}")
+@api.delete(
+    "/admin/holidays/{holiday_id}",
+    dependencies=[Depends(rate_limit("admin-holidays", max_requests=30))],
+)
 async def delete_holiday(holiday_id: str, user=Depends(require_roles("admin"))):
     r = await holidays_col.delete_one({"id": holiday_id})
     await _audit("delete_holiday", user["id"], f"holiday:{holiday_id}")
@@ -811,7 +868,37 @@ async def list_employees(response: Response, offset: int = 0, limit: int = 2000,
     return [_serialize(d) for d in docs]
 
 
-@api.post("/admin/employees")
+async def _count_active_admins(*, exclude_id: Optional[str] = None) -> int:
+    query: dict = {"role": "admin", "status": "active"}
+    if exclude_id:
+        query["id"] = {"$ne": exclude_id}
+    return await users_col.count_documents(query)
+
+
+async def _ensure_not_last_admin(
+    target: dict,
+    *,
+    next_role: Optional[str] = None,
+    next_status: Optional[str] = None,
+    deleting: bool = False,
+) -> None:
+    """Block demote / deactivate / delete when this would remove the last active admin."""
+    if target.get("role") != "admin" or target.get("status") != "active":
+        return
+    role = next_role if next_role is not None else target.get("role")
+    status = next_status if next_status is not None else target.get("status")
+    loses_admin = deleting or role != "admin" or status != "active"
+    if not loses_admin:
+        return
+    remaining = await _count_active_admins(exclude_id=target.get("id"))
+    if remaining < 1:
+        raise HTTPException(400, "Cannot remove or demote the last active admin")
+
+
+@api.post(
+    "/admin/employees",
+    dependencies=[Depends(rate_limit("admin-employees", max_requests=30))],
+)
 async def add_employee(body: EmployeeIn, background: BackgroundTasks, user=Depends(require_roles("admin"))):
     existing = await users_col.find_one({"email": body.email.lower()})
     if existing:
@@ -821,6 +908,7 @@ async def add_employee(body: EmployeeIn, background: BackgroundTasks, user=Depen
         raise HTTPException(400, "Employee code already exists")
     temp = _random_password(10)
     uid = secrets.token_hex(8)
+    role = body.role
     try:
         await users_col.insert_one({
             "id": uid,
@@ -829,7 +917,7 @@ async def add_employee(body: EmployeeIn, background: BackgroundTasks, user=Depen
             "employee_code": body.employee_code.strip(),
             "department": body.department.strip(),
             "phone": (body.phone or "").strip(),
-            "role": "employee",
+            "role": role,
             "status": "active",
             "password_hash": hash_password(temp),
             "password_set": False,
@@ -840,23 +928,88 @@ async def add_employee(body: EmployeeIn, background: BackgroundTasks, user=Depen
     except DuplicateKeyError:
         raise HTTPException(400, "Email or employee code already exists")
     background.add_task(_dispatch_email, send_temp_password_email, body.email, body.name, temp)
-    await _audit("add_employee", user["id"], f"user:{uid}")
-    return {"id": uid, "temp_password": temp}
+    await _audit("add_employee", user["id"], f"user:{uid}", {"role": role})
+    return {"id": uid, "temp_password": temp, "role": role}
 
 
-@api.patch("/admin/employees/{emp_id}")
+@api.patch(
+    "/admin/employees/{emp_id}",
+    dependencies=[Depends(rate_limit("admin-employees", max_requests=30))],
+)
 async def patch_employee(emp_id: str, body: EmployeePatch, user=Depends(require_roles("admin"))):
-    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    target = await users_col.find_one({"id": emp_id})
+    if not target:
+        raise HTTPException(404, "Employee not found")
+    raw = body.model_dump(exclude_unset=True)
+    new_password = raw.pop("new_password", None)
+    updates = {k: v for k, v in raw.items() if v is not None}
+    if not updates and not new_password:
+        raise HTTPException(400, "No fields to update")
+    if "name" in updates:
+        updates["name"] = str(updates["name"]).strip()
+    if "department" in updates:
+        updates["department"] = str(updates["department"]).strip()
+    if "phone" in updates:
+        updates["phone"] = str(updates["phone"]).strip()
+    if "email" in updates:
+        email = str(updates["email"]).lower().strip()
+        clash = await users_col.find_one({"email": email, "id": {"$ne": emp_id}})
+        if clash:
+            raise HTTPException(400, "Email already exists")
+        updates["email"] = email
+    if "employee_code" in updates:
+        code = str(updates["employee_code"]).strip()
+        clash = await users_col.find_one({"employee_code": code, "id": {"$ne": emp_id}})
+        if clash:
+            raise HTTPException(400, "Employee code already exists")
+        updates["employee_code"] = code
+    next_role = updates.get("role", target.get("role"))
+    next_status = updates.get("status", target.get("status", "active"))
+    await _ensure_not_last_admin(target, next_role=next_role, next_status=next_status)
+    if new_password:
+        _validate_password(new_password)
+        updates["password_hash"] = hash_password(new_password)
+        updates["password_set"] = True
+        updates["temp_password"] = None
     if not updates:
         raise HTTPException(400, "No fields to update")
-    r = await users_col.update_one({"id": emp_id}, {"$set": updates})
-    if r.matched_count == 0:
-        raise HTTPException(404, "Employee not found")
-    await _audit("update_employee", user["id"], f"user:{emp_id}", updates)
+    await users_col.update_one({"id": emp_id}, {"$set": updates})
+    if new_password:
+        await session_service.revoke_all_user_sessions(emp_id)
+        await users_col.update_one({"id": emp_id}, {"$inc": {"token_version": 1}})
+    audit_meta = {k: v for k, v in updates.items() if k != "password_hash"}
+    if new_password:
+        audit_meta["password"] = "set"
+    await _audit("update_employee", user["id"], f"user:{emp_id}", audit_meta)
     return {"ok": True}
 
 
-@api.post("/admin/employees/{emp_id}/regenerate-password")
+@api.delete(
+    "/admin/employees/{emp_id}",
+    dependencies=[Depends(rate_limit("admin-employees", max_requests=30))],
+)
+async def delete_employee(emp_id: str, user=Depends(require_roles("admin"))):
+    target = await users_col.find_one({"id": emp_id})
+    if not target:
+        raise HTTPException(404, "Employee not found")
+    if target.get("id") == user.get("id"):
+        raise HTTPException(400, "You cannot delete your own account")
+    await _ensure_not_last_admin(target, deleting=True)
+    await session_service.revoke_all_user_sessions(emp_id)
+    await users_col.delete_one({"id": emp_id})
+    await _audit(
+        "delete_employee",
+        user["id"],
+        f"user:{emp_id}",
+        {"email": target.get("email"), "role": target.get("role"), "name": target.get("name")},
+    )
+    return {"ok": True}
+
+
+@api.post(
+    "/admin/employees/{emp_id}/regenerate-password",
+    dependencies=[Depends(rate_limit("admin-regen-password", max_requests=10))],
+)
 async def regenerate_password(emp_id: str, background: BackgroundTasks, user=Depends(require_roles("admin"))):
     u = await users_col.find_one({"id": emp_id})
     if not u:
@@ -884,7 +1037,7 @@ def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
     """Parse CSV or Excel employee bulk-upload into normalized row dicts.
 
     Required headers (case-insensitive): name, employee_code, email, department.
-    Optional: phone.
+    Optional: phone, role (employee|counter|admin).
     """
     required = {"name", "employee_code", "email", "department"}
     name = (filename or "").lower()
@@ -904,6 +1057,8 @@ def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
         for values in it:
             if values is None or all(v is None or str(v).strip() == "" for v in values):
                 continue
+            if len(rows) >= BULK_UPLOAD_MAX_ROWS:
+                raise HTTPException(400, f"Too many rows (max {BULK_UPLOAD_MAX_ROWS})")
             row = {headers[i]: ("" if values[i] is None else str(values[i]).strip()) for i in range(len(headers))}
             rows.append(row)
     else:
@@ -912,13 +1067,16 @@ def _parse_employee_upload_rows(filename: str, content: bytes) -> list[dict]:
         if not required.issubset({(h or "").strip().lower() for h in (reader.fieldnames or [])}):
             raise HTTPException(400, f"CSV missing required columns. Need {sorted(required)}")
         for row in reader:
+            if len(rows) >= BULK_UPLOAD_MAX_ROWS:
+                raise HTTPException(400, f"Too many rows (max {BULK_UPLOAD_MAX_ROWS})")
             rows.append({(k or "").strip().lower(): (v or "").strip() for k, v in row.items()})
-    if len(rows) > BULK_UPLOAD_MAX_ROWS:
-        raise HTTPException(400, f"Too many rows (max {BULK_UPLOAD_MAX_ROWS})")
     return rows
 
 
-@api.post("/admin/employees/bulk-upload")
+@api.post(
+    "/admin/employees/bulk-upload",
+    dependencies=[Depends(rate_limit("admin-bulk-upload", max_requests=5))],
+)
 async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...), user=Depends(require_roles("admin"))):
     content = await file.read()
     if len(content) > BULK_UPLOAD_MAX_BYTES:
@@ -930,10 +1088,11 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
     except (ValueError, UnicodeDecodeError, OSError, KeyError, IndexError) as err:
         log.exception("employee bulk upload parse failed: %s", err)
         raise HTTPException(400, "Could not read file. Upload a .csv or .xlsx with the required columns.")
-    created, errors, temp_creds = [], [], []
+    created, updated, errors, temp_creds = [], [], [], []
     seen_emails: set[str] = set()
     seen_codes: set[str] = set()
     for i, row in enumerate(parsed, start=2):
+        role_raw = (row.get("role") or "employee").strip().lower() or "employee"
         try:
             validated = EmployeeIn(
                 name=row.get("name", ""),
@@ -941,6 +1100,7 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
                 email=row.get("email", ""),
                 department=row.get("department", ""),
                 phone=row.get("phone", "") or "",
+                role=role_raw,
             )
         except ValidationError as err:
             msg = "; ".join(e.get("msg", "invalid") for e in err.errors()[:3])
@@ -956,12 +1116,36 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
             continue
         seen_emails.add(email)
         seen_codes.add(code)
-        existing = await users_col.find_one({"$or": [{"email": email}, {"employee_code": code}]})
+        existing = await users_col.find_one({"email": email})
         if existing:
-            if existing.get("email") == email:
-                errors.append({"row": i, "error": f"duplicate email {email}"})
-            else:
+            code_clash = await users_col.find_one({"employee_code": code, "id": {"$ne": existing["id"]}})
+            if code_clash:
                 errors.append({"row": i, "error": f"duplicate employee_code {code}"})
+                continue
+            try:
+                await _ensure_not_last_admin(
+                    existing,
+                    next_role=validated.role,
+                    next_status=existing.get("status", "active"),
+                )
+            except HTTPException as err:
+                errors.append({"row": i, "error": err.detail})
+                continue
+            await users_col.update_one(
+                {"id": existing["id"]},
+                {"$set": {
+                    "name": validated.name.strip(),
+                    "employee_code": code,
+                    "department": validated.department.strip(),
+                    "phone": (validated.phone or "").strip(),
+                    "role": validated.role,
+                }},
+            )
+            updated.append(existing["id"])
+            continue
+        code_taken = await users_col.find_one({"employee_code": code})
+        if code_taken:
+            errors.append({"row": i, "error": f"duplicate employee_code {code}"})
             continue
         temp = _random_password(10)
         uid = secrets.token_hex(8)
@@ -973,7 +1157,7 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
                 "employee_code": code,
                 "department": validated.department.strip(),
                 "phone": (validated.phone or "").strip(),
-                "role": "employee",
+                "role": validated.role,
                 "status": "active",
                 "password_hash": hash_password(temp),
                 "password_set": False,
@@ -987,8 +1171,18 @@ async def bulk_upload(background: BackgroundTasks, file: UploadFile = File(...),
         background.add_task(_dispatch_email, send_temp_password_email, email, validated.name, temp)
         created.append(uid)
         temp_creds.append({"email": email, "name": validated.name, "temp_password": temp})
-    await _audit("bulk_upload", user["id"], "employees", {"created": len(created), "errors": len(errors)})
-    return {"created_count": len(created), "errors": errors, "credentials": temp_creds}
+    await _audit(
+        "bulk_upload",
+        user["id"],
+        "employees",
+        {"created": len(created), "updated": len(updated), "errors": len(errors)},
+    )
+    return {
+        "created_count": len(created),
+        "updated_count": len(updated),
+        "errors": errors,
+        "credentials": temp_creds,
+    }
 
 
 # ---------------- Attendance (employee daily in/out) ----------------
@@ -1298,7 +1492,11 @@ async def _do_checkin(emp: dict, meal: str, d: str, actor_id: str, force_walkin:
     )
 
 
-@api.post("/counter/self-collect", response_model=CheckInResult)
+@api.post(
+    "/counter/self-collect",
+    response_model=CheckInResult,
+    dependencies=[Depends(rate_limit("counter-checkin", max_requests=60))],
+)
 async def counter_self_collect(body: SelfCollectIn, user=Depends(current_user)):
     """Employee self-collects a meal after scanning the static counter QR.
 
@@ -1323,7 +1521,10 @@ async def counter_recent(meal: Optional[str] = None, limit: int = 30, user=Depen
     emp_ids = list({c["employee_id"] for c in docs})
     emps: dict = {}
     if emp_ids:
-        async for u in users_col.find({"id": {"$in": emp_ids}}, {"password_hash": 0}):
+        async for u in users_col.find(
+            {"id": {"$in": emp_ids}},
+            {"_id": 0, "id": 1, "name": 1, "employee_code": 1, "department": 1},
+        ):
             emps[u["id"]] = u
     out = []
     for c in docs:
@@ -1340,7 +1541,11 @@ async def counter_recent(meal: Optional[str] = None, limit: int = 30, user=Depen
     return out
 
 
-@api.post("/counter/manual", response_model=CheckInResult)
+@api.post(
+    "/counter/manual",
+    response_model=CheckInResult,
+    dependencies=[Depends(rate_limit("counter-checkin", max_requests=60))],
+)
 async def counter_manual(body: ManualCheckInIn, user=Depends(require_roles("counter", "admin"))):
     emp = await users_col.find_one({"id": body.employee_id})
     if not emp:
@@ -1348,7 +1553,11 @@ async def counter_manual(body: ManualCheckInIn, user=Depends(require_roles("coun
     return await _do_checkin(emp, body.meal, _today_iso(), user["id"])
 
 
-@api.post("/counter/walkin", response_model=CheckInResult)
+@api.post(
+    "/counter/walkin",
+    response_model=CheckInResult,
+    dependencies=[Depends(rate_limit("counter-checkin", max_requests=60))],
+)
 async def counter_walkin(body: WalkInIn, user=Depends(require_roles("counter", "admin"))):
     d = body.date or _today_iso()
     try:
@@ -1366,12 +1575,16 @@ async def counter_walkin(body: WalkInIn, user=Depends(require_roles("counter", "
 
 
 # ---------------- Admin dashboards / reports ----------------
-@api.get("/admin/counts/{d}")
-async def admin_counts(d: str, user=Depends(require_roles("admin"))):
+def _parse_iso_date(d: str) -> date:
     try:
-        date.fromisoformat(d)
+        return date.fromisoformat(d)
     except ValueError:
         raise HTTPException(400, "date must be YYYY-MM-DD")
+
+
+@api.get("/admin/counts/{d}")
+async def admin_counts(d: str, user=Depends(require_roles("admin"))):
+    _parse_iso_date(d)
     active_total = await users_col.count_documents({"role": "employee", "status": "active"})
     holiday = await _is_holiday(d)
     attendance_count = await attendance_col.count_documents({"date": d, "status": "in"})
@@ -1446,6 +1659,7 @@ async def _report_rows(d: str, meal: str) -> tuple[list, dict]:
 
 @api.get("/admin/report/{d}/{meal}/pdf")
 async def report_pdf(d: str, meal: str, user=Depends(require_roles("admin"))):
+    _parse_iso_date(d)
     if meal not in MEAL_KEYS:
         raise HTTPException(404, "Unknown meal")
     rows, stats = await _report_rows(d, meal)
@@ -1460,6 +1674,7 @@ async def report_pdf(d: str, meal: str, user=Depends(require_roles("admin"))):
 
 @api.get("/admin/report/{d}/{meal}/excel")
 async def report_excel(d: str, meal: str, user=Depends(require_roles("admin"))):
+    _parse_iso_date(d)
     if meal not in MEAL_KEYS:
         raise HTTPException(404, "Unknown meal")
     rows, stats = await _report_rows(d, meal)
@@ -1474,6 +1689,7 @@ async def report_excel(d: str, meal: str, user=Depends(require_roles("admin"))):
 
 @api.get("/admin/report/{d}/{meal}/list")
 async def report_list(d: str, meal: str, user=Depends(require_roles("admin"))):
+    _parse_iso_date(d)
     if meal not in MEAL_KEYS:
         raise HTTPException(404, "Unknown meal")
     rows, stats = await _report_rows(d, meal)
@@ -1482,6 +1698,7 @@ async def report_list(d: str, meal: str, user=Depends(require_roles("admin"))):
 
 @api.get("/admin/reconciliation/{d}")
 async def reconciliation(d: str, user=Depends(require_roles("admin"))):
+    _parse_iso_date(d)
     out = []
     for m in MEALS:
         rows, stats = await _report_rows(d, m["key"])
@@ -1501,6 +1718,41 @@ async def audit_log(response: Response, offset: int = 0, limit: int = 500, user=
     offset = max(0, offset)
     total = await audit_col.count_documents({})
     docs = await audit_col.find({}, {"_id": 0}).sort("ts", -1).skip(offset).limit(limit).to_list(limit)
+    user_ids: set[str] = set()
+    for doc in docs:
+        actor_id = doc.get("actor_id")
+        if actor_id:
+            user_ids.add(actor_id)
+        entity = doc.get("entity") or ""
+        if entity.startswith("user:"):
+            user_ids.add(entity.split(":", 1)[1])
+    users_by_id: dict[str, dict] = {}
+    if user_ids:
+        async for u in users_col.find(
+            {"id": {"$in": list(user_ids)}},
+            {"_id": 0, "id": 1, "name": 1, "email": 1, "employee_code": 1},
+        ):
+            users_by_id[u["id"]] = u
+    for doc in docs:
+        actor = users_by_id.get(doc.get("actor_id"))
+        doc["actor_name"] = (actor or {}).get("name")
+        doc["actor_email"] = (actor or {}).get("email")
+        entity = doc.get("entity") or ""
+        if entity.startswith("user:"):
+            target = users_by_id.get(entity.split(":", 1)[1])
+            if target:
+                code = target.get("employee_code") or target.get("email") or ""
+                doc["entity_label"] = f"{target.get('name')} ({code})" if code else target.get("name")
+            else:
+                doc["entity_label"] = "Deleted user"
+        elif entity.startswith("email:"):
+            doc["entity_label"] = entity.split(":", 1)[1]
+        elif entity.startswith("holiday:"):
+            doc["entity_label"] = f"Holiday {entity.split(':', 1)[1]}"
+        elif entity.startswith("webauthn:"):
+            doc["entity_label"] = "Passkey"
+        else:
+            doc["entity_label"] = entity or "—"
     _paginate(response, total, offset, limit)
     return docs
 
