@@ -45,7 +45,7 @@ export default function FirstLoginPage() {
       <Card className="w-full max-w-md">
         <CardHeader>
           <div className="flex items-center gap-2">
-            <div className="h-9 w-9 rounded-lg bg-primary text-primary-foreground grid place-items-center"><KeyRound size={18} /></div>
+            <div className="h-9 w-9 rounded-sm bg-primary text-primary-foreground grid place-items-center"><KeyRound size={18} /></div>
             <CardTitle className="text-xl font-display">Set your password</CardTitle>
           </div>
           <p className="text-sm text-muted-foreground">You&apos;re using a temporary password. Please set a new one to continue (8+ characters, letters and numbers).</p>

@@ -59,7 +59,7 @@ export default function CompleteSetupPage() {
       <Card className="w-full max-w-md">
         <CardHeader>
           <div className="flex items-center gap-2">
-            <div className="h-9 w-9 rounded-lg bg-primary text-primary-foreground grid place-items-center">
+            <div className="h-9 w-9 rounded-sm bg-primary text-primary-foreground grid place-items-center">
               <ShieldCheck size={18} />
             </div>
             <CardTitle className="text-xl font-display">First-time admin setup</CardTitle>

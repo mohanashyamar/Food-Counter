@@ -42,12 +42,12 @@ def generate_pdf(rows: List[Dict], header: str, meta: str = "") -> bytes:
         ])
     t = Table(data, repeatRows=1, colWidths=[30, 150, 80, 120, 60, 80])
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D97706")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#003763")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D6D3D1")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FAFAF8")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C8C8C8")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#EAEAEA")]),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]))
     story.append(t)
@@ -69,7 +69,7 @@ def generate_excel(rows: List[Dict], header: str, meta: str = "") -> bytes:
     header_row = ["#", "Name", "Emp ID", "Department", "Walk-in?", "Checked-in?"]
     ws.append([""])
     ws.append(header_row)
-    header_fill = PatternFill("solid", fgColor="D97706")
+    header_fill = PatternFill("solid", fgColor="003763")
     for c in ws[ws.max_row]:
         c.font = Font(bold=True, color="FFFFFF")
         c.fill = header_fill

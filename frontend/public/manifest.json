@@ -22,7 +22,7 @@
   "id": "/",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "theme_color": "#D97706",
-  "background_color": "#FAFAF8"
+  "orientation": "any",
+  "theme_color": "#003763",
+  "background_color": "#EAEAEA"
 }

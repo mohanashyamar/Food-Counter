@@ -124,6 +124,7 @@ class EmployeeIn(BaseModel):
     email: EmailStr
     department: str = Field(min_length=1, max_length=120)
     phone: Optional[str] = Field(default="", max_length=32)
+    role: Role = "employee"
 
 
 class EmployeeOut(BaseModel):
@@ -145,6 +146,12 @@ class EmployeePatch(BaseModel):
     department: Optional[str] = Field(default=None, min_length=1, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=32)
     status: Optional[Literal["active", "inactive"]] = None
+    role: Optional[Role] = None
+    email: Optional[EmailStr] = None
+    employee_code: Optional[str] = Field(
+        default=None, min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    new_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
 # ---------- Meal Config ----------

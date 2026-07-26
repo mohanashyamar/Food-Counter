@@ -23,6 +23,7 @@ from webauthn import (
 )
 from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 from webauthn.helpers.structs import (
+    AuthenticatorAttachment,
     AuthenticatorSelectionCriteria,
     PublicKeyCredentialDescriptor,
     ResidentKeyRequirement,
@@ -156,8 +157,10 @@ async def begin_registration(user: dict) -> dict:
         user_display_name=user.get("name") or user.get("email") or "User",
         exclude_credentials=exclude or None,
         authenticator_selection=AuthenticatorSelectionCriteria(
+            # Prefer device biometrics (Face ID / fingerprint / Windows Hello) over roaming keys.
+            authenticator_attachment=AuthenticatorAttachment.PLATFORM,
             resident_key=ResidentKeyRequirement.PREFERRED,
-            user_verification=UserVerificationRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
         ),
     )
     challenge_b64 = bytes_to_base64url(options.challenge)
@@ -257,7 +260,7 @@ async def begin_authentication_for_user(user: Optional[dict], credentials: list)
     options = generate_authentication_options(
         rp_id=_rp_id(),
         allow_credentials=allow or None,
-        user_verification=UserVerificationRequirement.PREFERRED,
+        user_verification=UserVerificationRequirement.REQUIRED,
     )
     challenge_b64 = bytes_to_base64url(options.challenge)
     user_id = user["id"] if user else None

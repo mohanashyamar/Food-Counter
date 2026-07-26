@@ -1,71 +1,91 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
+import { Skeleton } from "../components/ui/skeleton";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../components/ui/alert-dialog";
 import { Fingerprint, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../lib/auth";
-import client from "../lib/api";
 import { isWebAuthnSupported } from "../lib/webauthn";
+import { useWebauthnCredentials, useWebauthnStatus, useInvalidateWebauthn } from "../hooks/use-webauthn-status";
+
+/** Max wait for OS biometric prompt before surfacing a timeout message. */
+const PASSKEY_WAIT_TIMEOUT_MS = 60_000;
 
 export default function PasskeysSettings() {
-  const { user, enrollPasskey, listPasskeys, revokePasskey } = useAuth();
-  const [enabled, setEnabled] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [creds, setCreds] = useState([]);
+  const { user, enrollPasskey, revokePasskey } = useAuth();
   const [deviceLabel, setDeviceLabel] = useState("");
   const [busy, setBusy] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const abortRef = useRef(null);
   const isCounter = user?.role === "counter";
+  const { data: status, isLoading: statusLoading } = useWebauthnStatus();
+  const enabled = Boolean(status?.enabled);
+  const { data: creds = [], isLoading: credsLoading } = useWebauthnCredentials(enabled);
+  const invalidateWebauthn = useInvalidateWebauthn();
+  const loading = statusLoading || (enabled && credsLoading);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const { data: status } = await client.get("/auth/webauthn/status");
-      setEnabled(Boolean(status.enabled));
-      if (status.enabled) {
-        const list = await listPasskeys();
-        setCreds(list);
-      } else {
-        setCreds([]);
-      }
-    } catch {
-      setEnabled(false);
-      setCreds([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [listPasskeys]);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+  }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  const handleCancelEnroll = () => {
+    abortRef.current?.abort();
+    setEnrolling(false);
+    setBusy(false);
+    toast.message("Passkey setup cancelled");
+  };
 
   const handleEnroll = async (e) => {
     e.preventDefault();
     const label = deviceLabel.trim();
     if (!label) return toast.error("Enter a device label");
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), PASSKEY_WAIT_TIMEOUT_MS);
     setBusy(true);
+    setEnrolling(true);
     try {
-      await enrollPasskey(label);
+      await enrollPasskey(label, { signal: controller.signal });
       toast.success("Passkey added");
       setDeviceLabel("");
-      await load();
+      invalidateWebauthn();
     } catch (err) {
-      if (err?.name === "NotAllowedError") toast.message("Cancelled");
-      else toast.error(err?.response?.data?.detail || err?.message || "Enrollment failed");
+      if (err?.name === "AbortError" || controller.signal.aborted) {
+        toast.message("Passkey setup timed out or was cancelled. Try again when ready.");
+      } else if (err?.name === "NotAllowedError") {
+        toast.message("Cancelled");
+      } else {
+        toast.error(err?.response?.data?.detail || err?.message || "Enrollment failed");
+      }
     } finally {
+      clearTimeout(timeoutId);
+      abortRef.current = null;
+      setEnrolling(false);
       setBusy(false);
     }
   };
 
-  const handleRevoke = async (id, label) => {
-    if (!window.confirm(`Remove passkey “${label}”?`)) return;
+  const handleRevoke = async () => {
+    if (!revokeTarget) return;
     setBusy(true);
     try {
-      await revokePasskey(id);
+      await revokePasskey(revokeTarget.id);
       toast.success("Passkey removed");
-      await load();
+      setRevokeTarget(null);
+      invalidateWebauthn();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not remove passkey");
     } finally {
@@ -75,14 +95,15 @@ export default function PasskeysSettings() {
 
   return (
     <div className="max-w-md mx-auto px-4 py-6 lg:max-w-xl lg:py-10" data-testid="passkeys-settings-page">
-      <h1 className="text-2xl font-display font-semibold mb-1">Passkeys</h1>
+      <h1 className="font-semibold mb-1">Passkeys</h1>
       <p className="text-sm text-muted-foreground mb-6">
         Sign in with fingerprint or Face ID after you enroll a device. Email and password always remain available.
       </p>
 
       {loading ? (
-        <div className="flex items-center text-muted-foreground text-sm">
-          <Loader2 className="animate-spin mr-2" size={16} /> Loading…
+        <div className="space-y-4" aria-busy="true">
+          <Skeleton className="h-28 w-full" />
+          <Skeleton className="h-36 w-full" />
         </div>
       ) : !enabled ? (
         <Card>
@@ -99,7 +120,7 @@ export default function PasskeysSettings() {
       ) : (
         <div className="space-y-4">
           {isCounter && (
-            <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/30 p-3 text-sm" data-testid="passkey-shared-device-warning">
+            <div className="signal-banner signal-banner-exception p-3 text-sm" data-testid="passkey-shared-device-warning">
               Only enroll on a <strong>personal</strong> device. Do not add a passkey on a shared counter tablet — anyone with the device biometric could unlock your account.
             </div>
           )}
@@ -115,7 +136,7 @@ export default function PasskeysSettings() {
                 creds.map((c) => (
                   <div
                     key={c.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
                     data-testid={`passkey-row-${c.id}`}
                   >
                     <div className="min-w-0">
@@ -130,7 +151,7 @@ export default function PasskeysSettings() {
                       size="sm"
                       variant="outline"
                       disabled={busy}
-                      onClick={() => handleRevoke(c.id, c.device_label)}
+                      onClick={() => setRevokeTarget(c)}
                       data-testid={`passkey-revoke-${c.id}`}
                       aria-label={`Remove passkey ${c.device_label}`}
                     >
@@ -160,10 +181,22 @@ export default function PasskeysSettings() {
                     data-testid="passkey-settings-label"
                   />
                 </div>
-                <Button type="submit" disabled={busy || creds.length >= 5} data-testid="passkey-settings-enroll">
-                  {busy ? <Loader2 className="animate-spin mr-2" size={16} /> : <Fingerprint size={16} className="mr-2" />}
-                  {busy ? "Waiting for biometric…" : "Create passkey"}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={busy || creds.length >= 5} data-testid="passkey-settings-enroll">
+                    {enrolling ? <Loader2 className="animate-spin mr-2" size={16} /> : <Fingerprint size={16} className="mr-2" />}
+                    {enrolling ? "Waiting for biometric…" : "Create passkey"}
+                  </Button>
+                  {enrolling && (
+                    <Button type="button" variant="ghost" onClick={handleCancelEnroll} data-testid="passkey-settings-cancel">
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+                {enrolling && (
+                  <p className="text-xs text-muted-foreground" aria-live="polite">
+                    Waiting for fingerprint / Face ID. Cancel if the prompt does not appear.
+                  </p>
+                )}
                 {creds.length >= 5 && (
                   <p className="text-xs text-muted-foreground">Maximum of 5 passkeys reached. Remove one to add another.</p>
                 )}
@@ -172,6 +205,23 @@ export default function PasskeysSettings() {
           </Card>
         </div>
       )}
+
+      <AlertDialog open={Boolean(revokeTarget)} onOpenChange={(open) => { if (!open) setRevokeTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove passkey?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Remove passkey “{revokeTarget?.device_label}”? You can enroll this device again later.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleRevoke} disabled={busy}>
+              {busy ? "Removing…" : "Remove"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

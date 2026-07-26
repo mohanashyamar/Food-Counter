@@ -194,17 +194,24 @@ async def get_public_admin() -> dict[str, Any]:
     """Admin GET shape — never returns raw secret values."""
     cfg = await refresh_cache()
     doc = await _load_doc()
+    env_base = _resolve_from_env_only()
     sg_key = cfg.sendgrid_api_key
     vapid_priv = cfg.vapid_private_key
+    sendgrid_from_db = bool(_decrypt_field(doc, "sendgrid_api_key_enc"))
+    vapid_private_from_db = bool(_decrypt_field(doc, "vapid_private_key_enc"))
     return {
         "sendgrid_configured": bool(sg_key),
         "sendgrid_last4": _mask_last4(sg_key) if sg_key else "",
+        "sendgrid_from_db": sendgrid_from_db,
+        "sendgrid_from_env": bool(env_base.sendgrid_api_key) and not sendgrid_from_db,
         "from_email": cfg.from_email,
         "from_name": cfg.from_name,
         "sendgrid_sandbox": cfg.sendgrid_sandbox,
         "vapid_configured": bool(cfg.vapid_public_key and vapid_priv),
         "vapid_public_key": cfg.vapid_public_key,
         "vapid_private_last4": _mask_last4(vapid_priv) if vapid_priv else "",
+        "vapid_private_from_db": vapid_private_from_db,
+        "vapid_private_from_env": bool(env_base.vapid_private_key) and not vapid_private_from_db,
         "vapid_subject": cfg.vapid_subject,
         "push_reminders_enabled": cfg.push_reminders_enabled,
         "push_reminder_lead_minutes": cfg.push_reminder_lead_minutes,

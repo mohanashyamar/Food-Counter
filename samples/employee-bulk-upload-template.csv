@@ -1,4 +1,4 @@
-name,employee_code,email,department,phone
-Priya Sharma,EMP1001,priya.sharma@example.com,Engineering,+91-9876543210
-Rahul Mehta,EMP1002,rahul.mehta@example.com,Facilities,
-Ananya Iyer,EMP1003,ananya.iyer@example.com,HR,+91-9123456780
+name,employee_code,email,department,phone,role
+Priya Sharma,EMP1001,priya.sharma@example.com,Engineering,+91-9876543210,employee
+Rahul Mehta,EMP1002,rahul.mehta@example.com,Facilities,,counter
+Ananya Iyer,EMP1003,ananya.iyer@example.com,HR,+91-9123456780,employee

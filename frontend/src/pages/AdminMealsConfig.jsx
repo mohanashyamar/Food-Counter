@@ -42,8 +42,8 @@ export default function AdminMealsConfig() {
   };
 
   return (
-    <div className="max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10">
-      <h1 className="text-3xl font-display font-semibold mb-2">Attendance cutoff</h1>
+    <div className="admin-surface max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10">
+      <h1 className="font-semibold mb-2">Attendance cutoff</h1>
       <p className="text-sm text-muted-foreground mb-6">
         One daily deadline for employees to declare they're in office. After this time the kitchen headcount locks for the day.
       </p>

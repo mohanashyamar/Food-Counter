@@ -30,6 +30,11 @@ export const isWebAuthnSupported = () => {
     && typeof navigator.credentials?.get === "function";
 };
 
+/** Browsers only expose platform biometrics in a secure context (HTTPS or localhost). */
+export const isSecureWebAuthnContext = () => {
+  return typeof window !== "undefined" && window.isSecureContext === true;
+};
+
 export const getPasskeyHintEmail = () => {
   try {
     return localStorage.getItem(PASSKEY_HINT_KEY) || "";
@@ -124,9 +129,10 @@ export const serializeCredential = (credential) => {
   return out;
 };
 
-export const createPasskey = async (publicKeyOptions) => {
+export const createPasskey = async (publicKeyOptions, { signal } = {}) => {
   const credential = await navigator.credentials.create({
     publicKey: reviveCreationOptions(publicKeyOptions),
+    signal,
   });
   if (!credential) {
     throw new Error("Passkey creation was cancelled");

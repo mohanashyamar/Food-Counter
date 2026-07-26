@@ -1,26 +1,31 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Html5Qrcode, Html5QrcodeScannerState } from "html5-qrcode";
-import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
 import { Camera, Loader2, UtensilsCrossed } from "lucide-react";
 import { isDuplicateScan } from "../lib/scanDedup";
 
 const SCANNER_ELEMENT_ID = "employee-qr-reader";
+/** Delay so React StrictMode's phantom-mount cleanup never attaches video. */
+const STRICT_MODE_MOUNT_GUARD_MS = 60;
 
 /**
- * Resolve a scanned QR payload to an in-app collect path when it targets this app.
+ * Resolve a scanned QR payload to an in-app collect path when it targets Collect.
+ * Host/scheme in the QR may differ from this tab (http vs https, localhost vs LAN IP);
+ * identity comes from the session, so only the /collect path matters.
  * @param {string} raw
  * @returns {string | null}
  */
 const resolveCollectPath = (raw) => {
   const value = (raw || "").trim();
   if (!value) return null;
-  if (value === "/collect" || value.startsWith("/collect?")) return "/collect";
+  if (value === "/collect" || value.startsWith("/collect?")) {
+    return value.startsWith("/collect") ? value.split("#")[0] : "/collect";
+  }
   try {
     const url = new URL(value, window.location.origin);
-    if (url.origin === window.location.origin && url.pathname.startsWith("/collect")) {
+    if (url.pathname === "/collect" || url.pathname.startsWith("/collect/")) {
       return `${url.pathname}${url.search}`;
     }
   } catch {
@@ -75,6 +80,7 @@ export default function EmployeeScan() {
   const lastScanRef = useRef(null);
   const [isStarting, setIsStarting] = useState(true);
   const [error, setError] = useState("");
+  const [liveStatus, setLiveStatus] = useState("Starting camera…");
 
   // Window-level filter for the benign play() interrupt so it never reaches
   // the CRA/webpack "uncaught runtime error" overlay. Scoped to this page's
@@ -113,6 +119,7 @@ export default function EmployeeScan() {
         return;
       }
       handledRef.current = true;
+      setLiveStatus("Counter QR recognized. Opening Collect…");
       await safeStopScanner(scanner);
       runningRef.current = false;
       toast.success("Counter QR recognized");
@@ -121,6 +128,7 @@ export default function EmployeeScan() {
 
     const start = async () => {
       setIsStarting(true);
+      setLiveStatus("Starting camera…");
       setError("");
       try {
         await scanner.start(
@@ -133,10 +141,13 @@ export default function EmployeeScan() {
         if (cancelled) {
           await safeStopScanner(scanner);
           runningRef.current = false;
+        } else {
+          setLiveStatus("Camera ready. Point at the counter QR.");
         }
       } catch (err) {
         if (!cancelled && !isBenignPlayInterrupt(err)) {
           setError(err?.message || "Camera permission denied or unavailable");
+          setLiveStatus("");
         }
       } finally {
         if (!cancelled) setIsStarting(false);
@@ -151,7 +162,7 @@ export default function EmployeeScan() {
       scanner = new Html5Qrcode(SCANNER_ELEMENT_ID, /* verbose */ false);
       scannerRef.current = scanner;
       start();
-    }, 60);
+    }, STRICT_MODE_MOUNT_GUARD_MS);
 
     return () => {
       cancelled = true;
@@ -177,47 +188,48 @@ export default function EmployeeScan() {
     <div className="max-w-md mx-auto px-4 py-6 lg:py-10" data-testid="employee-scan-page">
       <div className="mb-6">
         <div className="text-xs text-muted-foreground">Food counter</div>
-        <h1 className="text-2xl font-display font-semibold">Scan counter QR</h1>
+        <h1 className="font-semibold">Scan counter QR</h1>
         <p className="text-sm text-muted-foreground mt-1">
           Point your camera at the QR on the counter screen. You stay signed in and go straight to Collect.
         </p>
       </div>
 
-      <Card>
-        <CardContent className="pt-4 space-y-3">
-          <div
-            id={SCANNER_ELEMENT_ID}
-            className="overflow-hidden rounded-xl bg-muted min-h-[280px]"
-            aria-label="Camera viewfinder for scanning counter QR"
-          />
-          {isStarting && (
-            <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 size={16} className="animate-spin" /> Starting camera…
+      <div className="space-y-3">
+        <div
+          id={SCANNER_ELEMENT_ID}
+          className="overflow-hidden border border-primary/30 bg-muted min-h-[40vh] aspect-[4/3]"
+          aria-label="Camera viewfinder for scanning counter QR"
+        />
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {liveStatus}
+        </div>
+        {isStarting && (
+          <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Loader2 size={16} className="animate-spin" /> Starting camera…
+          </div>
+        )}
+        {error && (
+          <div className="space-y-2 border-l-4 border-destructive pl-3" role="alert">
+            <p className="text-sm text-destructive">{error}</p>
+            <p className="text-xs text-muted-foreground">
+              Allow camera access for this site, or open Collect without scanning.
+            </p>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" onClick={handleRetry} data-testid="employee-scan-retry">
+                <Camera size={14} className="mr-1" /> Retry camera
+              </Button>
+              <Button type="button" onClick={handleOpenCollect} data-testid="employee-scan-open-collect">
+                <UtensilsCrossed size={14} className="mr-1" /> Open Collect
+              </Button>
             </div>
-          )}
-          {error && (
-            <div className="space-y-2" role="alert">
-              <p className="text-sm text-destructive">{error}</p>
-              <p className="text-xs text-muted-foreground">
-                Allow camera access for this site, or open Collect without scanning.
-              </p>
-              <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={handleRetry} data-testid="employee-scan-retry">
-                  <Camera size={14} className="mr-1" /> Retry camera
-                </Button>
-                <Button type="button" onClick={handleOpenCollect} data-testid="employee-scan-open-collect">
-                  <UtensilsCrossed size={14} className="mr-1" /> Open Collect
-                </Button>
-              </div>
-            </div>
-          )}
-          {!error && !isStarting && (
-            <Button type="button" variant="outline" className="w-full" onClick={handleOpenCollect} data-testid="employee-scan-skip">
-              Skip scan — open Collect
-            </Button>
-          )}
-        </CardContent>
-      </Card>
+          </div>
+        )}
+        {!error && !isStarting && (
+          <Button type="button" variant="outline" className="w-full min-h-12 border-primary/30" onClick={handleOpenCollect} data-testid="employee-scan-skip">
+            Skip scan — open Collect
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

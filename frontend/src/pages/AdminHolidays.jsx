@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { Plus, Trash2 } from "lucide-react";
 import { fetchBusinessToday } from "../lib/business-date";
 import { holidayCreateSchema } from "../lib/schemas/auth";
+import { Skeleton } from "../components/ui/skeleton";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,6 +24,7 @@ import {
 
 export default function AdminHolidays() {
   const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const form = useForm({
@@ -30,7 +32,15 @@ export default function AdminHolidays() {
     defaultValues: { date: "", reason: "" },
   });
 
-  const load = async () => { const { data } = await client.get("/holidays"); setRows(data); };
+  const load = async () => {
+    setLoading(true);
+    try {
+      const { data } = await client.get("/holidays");
+      setRows(data);
+    } finally {
+      setLoading(false);
+    }
+  };
   useEffect(() => {
     load();
     fetchBusinessToday()
@@ -65,7 +75,7 @@ export default function AdminHolidays() {
 
   return (
     <div className="max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10">
-      <h1 className="text-3xl font-display font-semibold mb-6">Holidays</h1>
+      <h1 className="font-semibold mb-6">Holidays</h1>
       <Card className="mb-4">
         <CardHeader><CardTitle>Add holiday</CardTitle></CardHeader>
         <CardContent>
@@ -95,7 +105,15 @@ export default function AdminHolidays() {
       <Card>
         <CardHeader><CardTitle>Configured holidays</CardTitle></CardHeader>
         <CardContent>
-          {rows.length === 0 ? <div className="text-sm text-muted-foreground">None yet</div> : (
+          {loading ? (
+            <div className="space-y-2" aria-busy="true" aria-label="Loading holidays">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="text-sm text-muted-foreground">None yet</div>
+          ) : (
             <ul className="space-y-2">
               {rows.map((r) => (
                 <li key={r.id} className="flex items-center justify-between border rounded-lg px-3 py-2">

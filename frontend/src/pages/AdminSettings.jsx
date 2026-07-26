@@ -8,9 +8,11 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Switch } from "../components/ui/switch";
+import { Badge } from "../components/ui/badge";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../components/ui/form";
+import { Skeleton } from "../components/ui/skeleton";
 import { toast } from "sonner";
-import { KeyRound, Bell, Building2, Shield, Server, Loader2, Mail, Save } from "lucide-react";
+import { KeyRound, Bell, Building2, Shield, Server, Mail, Save } from "lucide-react";
 
 const emailSectionSchema = z.object({
   from_name: z.string().trim().min(1, "From name is required").max(120),
@@ -38,8 +40,15 @@ const testEmailSchema = z.object({
   to: z.string().trim().email("Enter a valid email").max(254),
 });
 
+const secretSourceLabel = (fromDb, fromEnv) => {
+  if (fromDb) return "stored in database";
+  if (fromEnv) return "from host environment";
+  return null;
+};
+
 export default function AdminSettings() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [settings, setSettings] = useState(null);
   const [runtime, setRuntime] = useState(null);
   const [saving, setSaving] = useState("");
@@ -72,6 +81,7 @@ export default function AdminSettings() {
 
   const applySettings = useCallback((data) => {
     setSettings(data);
+    setLoadError("");
     emailForm.reset({
       from_name: data.from_name || "",
       from_email: data.from_email || "",
@@ -90,6 +100,7 @@ export default function AdminSettings() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [settingsRes, runtimeRes] = await Promise.all([
         client.get("/admin/settings"),
@@ -98,6 +109,8 @@ export default function AdminSettings() {
       applySettings(settingsRes.data);
       setRuntime(runtimeRes.data);
     } catch (err) {
+      setSettings(null);
+      setLoadError(err?.response?.data?.detail || "Failed to load settings");
       toast.error(err?.response?.data?.detail || "Failed to load settings");
     } finally {
       setLoading(false);
@@ -114,8 +127,10 @@ export default function AdminSettings() {
       const { data } = await client.patch("/admin/settings", payload);
       applySettings(data);
       toast.success("Settings saved");
+      return data;
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Save failed");
+      return null;
     } finally {
       setSaving("");
     }
@@ -135,7 +150,10 @@ export default function AdminSettings() {
 
   const handleClearSendgrid = async () => {
     if (!window.confirm("Clear the stored SendGrid API key?")) return;
-    await patch({ clear_sendgrid_key: true }, "email");
+    const data = await patch({ clear_sendgrid_key: true }, "email");
+    if (data?.sendgrid_from_env) {
+      toast.message("Database key cleared; host SENDGRID_API_KEY still applies until removed from the environment and the process is restarted.");
+    }
   };
 
   const handleSavePush = pushForm.handleSubmit(async (values) => {
@@ -168,7 +186,10 @@ export default function AdminSettings() {
 
   const handleClearVapid = async () => {
     if (!window.confirm("Clear the stored VAPID private key?")) return;
-    await patch({ clear_vapid_private: true }, "push");
+    const data = await patch({ clear_vapid_private: true }, "push");
+    if (data?.vapid_private_from_env) {
+      toast.message("Database private key cleared; host VAPID_PRIVATE_KEY still applies until removed from the environment and the process is restarted.");
+    }
   };
 
   const handleSaveOrg = orgForm.handleSubmit(async (values) => {
@@ -193,23 +214,52 @@ export default function AdminSettings() {
 
   if (loading) {
     return (
-      <div className="max-w-3xl mx-auto px-4 py-10 flex items-center text-muted-foreground text-sm">
-        <Loader2 className="animate-spin mr-2" size={16} /> Loading settings…
+      <div className="max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10 space-y-6" data-testid="admin-settings-page" aria-busy="true" aria-label="Loading settings">
+        <div>
+          <Skeleton className="h-7 w-28" />
+          <Skeleton className="h-4 w-64 mt-2" />
+        </div>
+        <Skeleton className="h-40 w-full rounded-lg" />
+        <Skeleton className="h-40 w-full rounded-lg" />
+        <Skeleton className="h-40 w-full rounded-lg" />
+        <Skeleton className="h-40 w-full rounded-lg" />
+        <Skeleton className="h-40 w-full rounded-lg" />
       </div>
     );
   }
 
-  const timezones = settings?.common_timezones || ["Asia/Kolkata", "UTC"];
-  if (settings?.business_tz && !timezones.includes(settings.business_tz)) {
+  if (loadError || !settings) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10 space-y-4" data-testid="admin-settings-page">
+        <h1 className="font-semibold">Settings</h1>
+        <Card>
+          <CardContent className="pt-6 space-y-3">
+            <p className="text-sm text-destructive" role="alert">
+              {loadError || "Settings could not be loaded."}
+            </p>
+            <Button type="button" variant="outline" onClick={load} data-testid="settings-reload">
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const timezones = settings.common_timezones || ["Asia/Kolkata", "UTC"];
+  if (settings.business_tz && !timezones.includes(settings.business_tz)) {
     timezones.unshift(settings.business_tz);
   }
+  const sendgridSource = secretSourceLabel(settings.sendgrid_from_db, settings.sendgrid_from_env);
+  const vapidPrivateSource = secretSourceLabel(settings.vapid_private_from_db, settings.vapid_private_from_env);
 
   return (
     <div className="max-w-3xl mx-auto px-4 lg:px-8 py-6 lg:py-10 space-y-6" data-testid="admin-settings-page">
       <div>
-        <h1 className="text-3xl font-display font-semibold mb-2">Settings</h1>
+        <h1 className="font-semibold mb-2">Settings</h1>
         <p className="text-sm text-muted-foreground">
           Configure email, push, timezone, and passkeys. Platform secrets (JWT, Mongo, cookies) stay in the host environment.
+          {settings.has_db_overrides ? " Some values are stored as database overrides and apply immediately without a restart." : null}
         </p>
       </div>
 
@@ -218,11 +268,19 @@ export default function AdminSettings() {
           <CardTitle className="text-base flex items-center gap-2"><Mail size={16} /> Email</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-xs text-muted-foreground">
-            {settings?.sendgrid_configured
-              ? `Configured · ${settings.sendgrid_last4}`
-              : "SendGrid API key not configured"}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="settings-sendgrid-status">
+            {settings.sendgrid_configured ? (
+              <>
+                <Badge variant="success">Configured</Badge>
+                <span className="font-mono text-sm">{settings.sendgrid_last4}</span>
+                {sendgridSource ? (
+                  <span className="text-xs text-muted-foreground">({sendgridSource})</span>
+                ) : null}
+              </>
+            ) : (
+              <Badge variant="outline">SendGrid API key not configured</Badge>
+            )}
+          </div>
           <Form {...emailForm}>
             <form onSubmit={handleSaveEmail} className="space-y-3">
               <FormField
@@ -254,8 +312,21 @@ export default function AdminSettings() {
                   <FormItem>
                     <FormLabel>SendGrid API key</FormLabel>
                     <FormControl>
-                      <Input type="password" autoComplete="new-password" placeholder="Paste to replace" {...field} data-testid="settings-sendgrid-key" />
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={
+                          settings.sendgrid_configured
+                            ? `Configured (${settings.sendgrid_last4}) — paste to replace`
+                            : "Paste SendGrid API key"
+                        }
+                        {...field}
+                        data-testid="settings-sendgrid-key"
+                      />
                     </FormControl>
+                    <p className="text-xs text-muted-foreground">
+                      The full key is never shown. Leave blank to keep the existing key.
+                    </p>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -276,8 +347,8 @@ export default function AdminSettings() {
                 <Button type="submit" disabled={saving === "email"} data-testid="settings-email-save">
                   <Save size={14} className="mr-1" /> {saving === "email" ? "Saving…" : "Save email"}
                 </Button>
-                <Button type="button" variant="outline" disabled={!settings?.sendgrid_configured || saving === "email"} onClick={handleClearSendgrid} data-testid="settings-sendgrid-clear">
-                  Clear key
+                <Button type="button" variant="outline" disabled={!settings.sendgrid_from_db || saving === "email"} onClick={handleClearSendgrid} data-testid="settings-sendgrid-clear">
+                  Clear stored key
                 </Button>
               </div>
             </form>
@@ -295,7 +366,7 @@ export default function AdminSettings() {
                   </FormItem>
                 )}
               />
-              <Button type="submit" variant="outline" disabled={saving === "test-email" || !settings?.sendgrid_configured} data-testid="settings-test-email">
+              <Button type="submit" variant="outline" disabled={saving === "test-email" || !settings.sendgrid_configured} data-testid="settings-test-email">
                 {saving === "test-email" ? "Sending…" : "Send test"}
               </Button>
             </form>
@@ -308,12 +379,20 @@ export default function AdminSettings() {
           <CardTitle className="text-base flex items-center gap-2"><Bell size={16} /> Push notifications</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-xs text-muted-foreground mb-3">
-            {settings?.vapid_configured
-              ? `VAPID configured · private ${settings.vapid_private_last4}`
-              : "VAPID keys not configured"}
-          </p>
-          {settings?.vapid_public_key ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm mb-3" data-testid="settings-vapid-status">
+            {settings.vapid_configured ? (
+              <>
+                <Badge variant="success">VAPID configured</Badge>
+                <span className="font-mono text-sm">private {settings.vapid_private_last4}</span>
+                {vapidPrivateSource ? (
+                  <span className="text-xs text-muted-foreground">({vapidPrivateSource})</span>
+                ) : null}
+              </>
+            ) : (
+              <Badge variant="outline">VAPID keys not configured</Badge>
+            )}
+          </div>
+          {settings.vapid_public_key ? (
             <div className="mb-3 space-y-1">
               <Label>VAPID public key</Label>
               <Input readOnly value={settings.vapid_public_key} data-testid="settings-vapid-public" />
@@ -360,10 +439,23 @@ export default function AdminSettings() {
                 name="vapid_private_key"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>VAPID private key (paste to replace)</FormLabel>
+                    <FormLabel>VAPID private key</FormLabel>
                     <FormControl>
-                      <Input type="password" autoComplete="new-password" placeholder="PEM private key" {...field} data-testid="settings-vapid-private" />
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={
+                          settings.vapid_private_last4
+                            ? `Configured (${settings.vapid_private_last4}) — paste to replace`
+                            : "PEM private key"
+                        }
+                        {...field}
+                        data-testid="settings-vapid-private"
+                      />
                     </FormControl>
+                    <p className="text-xs text-muted-foreground">
+                      The full private key is never shown. Leave blank to keep the existing key.
+                    </p>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -375,8 +467,8 @@ export default function AdminSettings() {
                 <Button type="button" variant="outline" disabled={saving === "vapid"} onClick={handleGenerateVapid} data-testid="settings-vapid-generate">
                   <KeyRound size={14} className="mr-1" /> {saving === "vapid" ? "Generating…" : "Generate keys"}
                 </Button>
-                <Button type="button" variant="outline" disabled={!settings?.vapid_configured || saving === "push"} onClick={handleClearVapid} data-testid="settings-vapid-clear">
-                  Clear private key
+                <Button type="button" variant="outline" disabled={!settings.vapid_private_from_db || saving === "push"} onClick={handleClearVapid} data-testid="settings-vapid-clear">
+                  Clear stored private key
                 </Button>
               </div>
             </form>
@@ -426,11 +518,11 @@ export default function AdminSettings() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            Passkeys require HTTPS (or localhost). Relying party is derived from the app URL below.
+            Passkeys unlock fingerprint / Face ID sign-in on phones and tablets. Requires HTTPS (or localhost). Relying party is derived from the app URL below.
           </p>
           <div className="space-y-1">
             <Label>App base URL (read-only)</Label>
-            <Input readOnly value={settings?.app_base_url || ""} data-testid="settings-app-base-url" />
+            <Input readOnly value={settings.app_base_url || ""} data-testid="settings-app-base-url" />
           </div>
           <Form {...securityForm}>
             <form onSubmit={handleSaveSecurity} className="space-y-3">

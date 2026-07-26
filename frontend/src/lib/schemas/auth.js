@@ -73,6 +73,8 @@ export const resetPasswordSchema = z
     path: ["confirm"],
   });
 
+export const USER_ROLES = ["employee", "counter", "admin"];
+
 export const employeeCreateSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(120),
   employee_code: z
@@ -84,6 +86,20 @@ export const employeeCreateSchema = z.object({
   email: emailSchema,
   department: z.string().trim().min(1, "Department is required").max(120),
   phone: z.string().trim().max(32).optional().or(z.literal("")),
+  role: z.enum(["employee", "counter", "admin"]),
+});
+
+/** Same shape as create, plus optional password change on edit. */
+export const employeeEditSchema = employeeCreateSchema.extend({
+  new_password: z
+    .string()
+    .max(128)
+    .optional()
+    .or(z.literal(""))
+    .refine(
+      (value) => !value || (value.length >= 8 && /[A-Za-z]/.test(value) && /\d/.test(value)),
+      { message: "Password must be at least 8 characters and include letters and numbers" },
+    ),
 });
 
 export const holidayCreateSchema = z.object({

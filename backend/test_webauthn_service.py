@@ -67,7 +67,7 @@ async def test_begin_registration_returns_options(_enable_passkeys):
     creds.find = MagicMock(return_value=cursor)
     challenges.insert_one = AsyncMock()
     fake_opts = SimpleNamespace(challenge=b"chal-bytes")
-    with patch("webauthn_service.generate_registration_options", return_value=fake_opts), \
+    with patch("webauthn_service.generate_registration_options", return_value=fake_opts) as gen_reg, \
          patch("webauthn_service.options_to_json", return_value='{"challenge":"Y2hhbC1ieXRlcw","rp":{"id":"localhost"}}'), \
          patch("webauthn_service.bytes_to_base64url", return_value="chal"):
         result = await wa.begin_registration({
@@ -78,6 +78,21 @@ async def test_begin_registration_returns_options(_enable_passkeys):
     assert "challenge_id" in result
     assert result["options"]["rp"]["id"] == "localhost"
     challenges.insert_one.assert_awaited()
+    selection = gen_reg.call_args.kwargs["authenticator_selection"]
+    assert selection.authenticator_attachment == wa.AuthenticatorAttachment.PLATFORM
+    assert selection.user_verification == wa.UserVerificationRequirement.REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_begin_authentication_requires_user_verification(_enable_passkeys):
+    _creds, challenges = _enable_passkeys
+    challenges.insert_one = AsyncMock()
+    fake_opts = SimpleNamespace(challenge=b"auth-chal")
+    with patch("webauthn_service.generate_authentication_options", return_value=fake_opts) as gen_auth, \
+         patch("webauthn_service.options_to_json", return_value='{"challenge":"x"}'), \
+         patch("webauthn_service.bytes_to_base64url", return_value="chal"):
+        await wa.begin_authentication_for_user(None, [])
+    assert gen_auth.call_args.kwargs["user_verification"] == wa.UserVerificationRequirement.REQUIRED
 
 
 @pytest.mark.asyncio

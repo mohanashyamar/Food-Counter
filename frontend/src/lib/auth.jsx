@@ -83,9 +83,14 @@ export function AuthProvider({ children }) {
     }
   }, [applyAuthPayload]);
 
-  const enrollPasskey = useCallback(async (deviceLabel) => {
+  const enrollPasskey = useCallback(async (deviceLabel, { signal } = {}) => {
     const { data: optPayload } = await client.post("/auth/webauthn/register/options");
-    const attestation = await createPasskey(optPayload.options);
+    const attestation = await createPasskey(optPayload.options, { signal });
+    if (signal?.aborted) {
+      const err = new Error("Passkey enrollment aborted");
+      err.name = "AbortError";
+      throw err;
+    }
     const { data } = await client.post("/auth/webauthn/register/verify", {
       challenge_id: optPayload.challenge_id,
       device_label: deviceLabel,
